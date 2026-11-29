@@ -1,0 +1,6 @@
+{
+  "name": "Usha Cement Work",
+  "description": "Cloud-synchronized Billing, POS, Inventory, Thermal Receipt & Business Management platform for Usha Cement Work (Owner: Sri Hari).",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
