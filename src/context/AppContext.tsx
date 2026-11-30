@@ -13,9 +13,9 @@ import {
   getRedirectResult,
   linkWithCredential,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithEmailAndPassword,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   updatePassword,
   type User as FirebaseUser,
@@ -175,7 +175,10 @@ interface AppContextValue {
   loginWithGoogle: () => Promise<void>;
   loginWithPassword: (identifier: string, password: string) => Promise<void>;
   linkGoogleAccountToPassword: (input: { username: string; password: string }) => Promise<void>;
-  setOwnUsernameAndPassword: (input: { username: string; password?: string }) => Promise<void>;
+  setOwnUsernameAndPassword: (input: {
+    username: string;
+    password?: string;
+  }) => Promise<{ username: string; providerLinked: boolean; needsConsoleEnable: boolean }>;
   logout: () => Promise<void>;
   lockWithMpin: () => void;
   unlockWithMpin: (pin: string) => Promise<boolean>;
@@ -1215,32 +1218,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await signInWithPopup(auth, googleProvider);
       pushToast({
         type: 'success',
-        title: tr(l, 'Signed in successfully', 'విజయవంతంగా సైన్ ఇన్ అయ్యారు'),
+        title: tr(l, 'Signed in with Google', 'గూగుల్‌తో విజయవంతంగా సైన్ ఇన్ అయ్యారు'),
       });
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          const rMsg =
-            redirectErr instanceof Error ? redirectErr.message : String(redirectErr);
-          setAuthError(rMsg);
-          pushToast({
-            type: 'error',
-            title: tr(l, 'Sign-In Error', 'సైన్-ఇన్ లోపం'),
-            message: rMsg,
-          });
-          throw redirectErr;
-        }
-      }
-
-      let friendly = err instanceof Error ? err.message : tr(l, 'Google Sign-In failed.', 'గూగుల్ సైన్-ఇన్ విఫలమైంది.');
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      let friendly =
+        err instanceof Error
+          ? err.message
+          : tr(l, 'Google Sign-In failed.', 'గూగుల్ సైన్-ఇన్ విఫలమైంది.');
+      if (code === 'auth/popup-blocked') {
+        friendly = tr(
+          l,
+          'Popup was blocked by your browser. Please allow popups for this site and tap Continue with Google again.',
+          'బ్రౌజర్ పాప్-అప్‌ను ఆపింది. దయచేసి పాప్-అప్ అనుమతించి మళ్ళీ గూగుల్ బటన్ నొక్కండి.',
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         friendly = tr(
           l,
           'Google sign-in window was closed before completing login. Please try again.',
@@ -1385,7 +1377,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const setOwnUsernameAndPassword = useCallback(
-    async (input: { username: string; password?: string }) => {
+    async (input: {
+      username: string;
+      password?: string;
+    }): Promise<{ username: string; providerLinked: boolean; needsConsoleEnable: boolean }> => {
       const l = langRef.current;
       const current = auth.currentUser;
       if (!current || !userAccount) {
@@ -1425,68 +1420,112 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       const authEmail = (current.email || `${cleanUname}@ucw.app`).toLowerCase();
 
-      // Check username availability
+      // Check username availability safely
       const idxRef = doc(db, 'usernameIndex', cleanUname);
+      let existingIdxSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
       try {
-        const existingIdx = await getDoc(idxRef);
-        if (existingIdx.exists() && existingIdx.data().uid !== current.uid) {
-          const msg = tr(
-            l,
-            `Username "@${cleanUname}" is already taken. Choose another one.`,
-            `"@${cleanUname}" యూజర్‌నేమ్ ఇప్పటికే వాడుకలో ఉంది. వేరే పేరు ఎంచుకోండి.`,
-          );
-          pushToast({ type: 'error', title: msg });
-          throw new Error(msg);
+        existingIdxSnap = await getDoc(idxRef);
+        if (existingIdxSnap.exists()) {
+          const idxOwnerUid = (existingIdxSnap.data() as { uid?: string })?.uid;
+          if (idxOwnerUid && idxOwnerUid !== current.uid) {
+            const msg = tr(
+              l,
+              `Username "@${cleanUname}" is already taken. Choose another one.`,
+              `"@${cleanUname}" యూజర్‌నేమ్ ఇప్పటికే వాడుకలో ఉంది. వేరే పేరు ఎంచుకోండి.`,
+            );
+            pushToast({ type: 'error', title: msg });
+            throw new Error(msg);
+          }
         }
       } catch (err) {
         if (err instanceof Error && err.message.includes('already taken')) throw err;
-        // permission-denied on non-existent doc is normal for non-admin get when doc doesn't exist
       }
 
-      // Link or update Firebase Auth Email/Password credential
+      // Link or update Firebase Auth Email/Password credential (auto-reauthenticate via Google if session is stale)
+      let providerLinked = hasPasswordProvider;
+      let needsConsoleEnable = false;
+
+      const applyFirebasePassword = async () => {
+        if (!hasPasswordProvider) {
+          const cred = EmailAuthProvider.credential(authEmail, cleanPassword);
+          await linkWithCredential(current, cred);
+        } else {
+          await updatePassword(current, cleanPassword);
+        }
+      };
+
       if (cleanPassword.length >= 6) {
         try {
-          if (!hasPasswordProvider) {
-            const cred = EmailAuthProvider.credential(authEmail, cleanPassword);
-            await linkWithCredential(current, cred);
-          } else {
-            await updatePassword(current, cleanPassword);
-          }
+          await applyFirebasePassword();
+          providerLinked = true;
         } catch (err) {
           const code = (err as { code?: string })?.code || '';
-          if (code === 'auth/provider-already-linked') {
-            await updatePassword(current, cleanPassword);
-          } else {
-            let msg = tr(
-              l,
-              'Could not update password. Please sign out and sign in again, then retry.',
-              'పాస్‌వర్డ్ అప్‌డేట్ కాలేదు. దయచేసి సైన్ అవుట్ చేసి మళ్ళీ సైన్ ఇన్ అయిన తర్వాత ప్రయత్నించండి.',
-            );
-            if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
-              msg = tr(
-                l,
-                'Enable "Email/Password" under Firebase Console → Authentication → Sign-in method first.',
-                'ముందుగా Firebase Console → Authentication → Sign-in method లో Email/Password ను ఆన్ చేయండి.',
-              );
-            } else if (code === 'auth/requires-recent-login') {
-              msg = tr(
-                l,
-                'For security, please sign out and sign in again before changing your password.',
-                'భద్రత కోసం పాస్‌వర్డ్ మార్చడానికి ముందు సైన్ అవుట్ చేసి మళ్ళీ సైన్ ఇన్ చేయండి.',
-              );
+          if (code === 'auth/provider-already-linked' || code === 'auth/email-already-in-use') {
+            try {
+              await updatePassword(current, cleanPassword);
+              providerLinked = true;
+            } catch (updErr) {
+              const updCode = (updErr as { code?: string })?.code || '';
+              if (updCode === 'auth/requires-recent-login') {
+                await reauthenticateWithPopup(current, googleProvider);
+                await updatePassword(current, cleanPassword);
+                providerLinked = true;
+              } else {
+                throw updErr;
+              }
             }
-            pushToast({ type: 'error', title: tr(l, 'Password Update Error', 'పాస్‌వర్డ్ లోపం'), message: msg });
+          } else if (code === 'auth/requires-recent-login') {
+            try {
+              await reauthenticateWithPopup(current, googleProvider);
+              await applyFirebasePassword();
+              providerLinked = true;
+            } catch (reauthErr) {
+              const msg = tr(
+                l,
+                'Google verification was cancelled. Please try saving again to confirm your identity.',
+                'గూగుల్ నిర్ధారణ రద్దు చేయబడింది. దయచేసి మళ్ళీ సేవ్ చేయండి.',
+              );
+              pushToast({
+                type: 'error',
+                title: tr(l, 'Verification Needed', 'నిర్ధారణ అవసరం'),
+                message: msg,
+              });
+              throw reauthErr;
+            }
+          } else if (
+            code === 'auth/operation-not-allowed' ||
+            code === 'auth/configuration-not-found'
+          ) {
+            // Reserve the username cleanly in Firestore and guide admin to toggle Email/Password in Firebase Console
+            needsConsoleEnable = true;
+            providerLinked = false;
+          } else {
+            const msg =
+              err instanceof Error
+                ? err.message
+                : tr(
+                    l,
+                    'Could not save password right now. Please try again.',
+                    'పాస్‌వర్డ్ సేవ్ కాలేదు. దయచేసి మళ్ళీ ప్రయత్నించండి.',
+                  );
+            pushToast({
+              type: 'error',
+              title: tr(l, 'Password Update Error', 'పాస్‌వర్డ్ లోపం'),
+              message: msg,
+            });
             throw new Error(msg);
           }
         }
       }
 
+      // Compute PBKDF2-SHA256 hash metadata when password is supplied
+      const hashedCred = cleanPassword.length >= 6 ? await hashSecret(cleanPassword) : null;
+
       // Update usernameIndex and userAccount in Firestore
       const oldUname = userAccount.username ? normalizeUsername(userAccount.username) : '';
       const bizId = userAccount.businessId || DEFAULT_BUSINESS_ID;
 
-      const idxSnap2 = await getDoc(idxRef).catch(() => null);
-      if (idxSnap2 && idxSnap2.exists()) {
+      if (existingIdxSnap && existingIdxSnap.exists()) {
         await updateDoc(idxRef, {
           username: cleanUname,
           authEmail,
@@ -1514,19 +1553,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await updateDoc(doc(db, 'users', current.uid), {
         username: cleanUname,
         authEmail,
-        passwordEnabled: true,
-        ...(cleanPassword.length >= 6 ? { passwordUpdatedAt: serverTimestamp() } : {}),
+        passwordEnabled: providerLinked,
+        ...(hashedCred
+          ? {
+              passwordHash: hashedCred.hash,
+              passwordSalt: hashedCred.salt,
+              passwordUpdatedAt: serverTimestamp(),
+            }
+          : {}),
         updatedAt: serverTimestamp(),
       });
 
-      pushToast({
-        type: 'success',
-        title: tr(
-          l,
-          `Username "@${cleanUname}" & password login saved`,
-          `"@${cleanUname}" యూజర్‌నేమ్ & పాస్‌వర్డ్ లాగిన్ సేవ్ అయింది`,
-        ),
-      });
+      if (needsConsoleEnable) {
+        pushToast({
+          type: 'info',
+          title: tr(
+            l,
+            `Username "@${cleanUname}" saved — enable Email/Password in Firebase Console to finish`,
+            `"@${cleanUname}" యూజర్‌నేమ్ సేవ్ అయింది — పాస్‌వర్డ్ లాగిన్ కోసం Firebase Console లో Email/Password ఆన్ చేయండి`,
+          ),
+        });
+      } else {
+        pushToast({
+          type: 'success',
+          title: tr(
+            l,
+            `Username "@${cleanUname}" & password login active!`,
+            `"@${cleanUname}" యూజర్‌నేమ్ & పాస్‌వర్డ్ లాగిన్ యాక్టివ్ అయింది!`,
+          ),
+        });
+      }
+
+      return { username: cleanUname, providerLinked, needsConsoleEnable };
     },
     [pushToast, userAccount],
   );

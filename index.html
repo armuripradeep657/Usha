@@ -68,6 +68,16 @@
             document.documentElement.classList.add('dark');
           }
         } catch (e) {}
+        window.__ucwDeferredInstallPrompt = null;
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__ucwDeferredInstallPrompt = e;
+          window.dispatchEvent(new CustomEvent('ucw-pwa-install-ready'));
+        });
+        window.addEventListener('appinstalled', function () {
+          window.__ucwDeferredInstallPrompt = null;
+          window.dispatchEvent(new CustomEvent('ucw-pwa-installed'));
+        });
       })();
     </script>
   </head>

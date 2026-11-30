@@ -222,6 +222,42 @@
   will-change: transform;
 }
 
+@keyframes ucwGoldRaysSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ucwSheenSweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  55%,
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+  }
+}
+
+.ucw-gold-rays {
+  background: repeating-conic-gradient(
+    from 0deg,
+    rgba(226, 187, 94, 0.24) 0deg 8deg,
+    transparent 8deg 22deg
+  );
+  mask-image: radial-gradient(circle, black 12%, transparent 62%);
+  -webkit-mask-image: radial-gradient(circle, black 12%, transparent 62%);
+  animation: ucwGoldRaysSpin 48s linear infinite;
+  will-change: transform;
+}
+
+.ucw-btn-sheen {
+  animation: ucwSheenSweep 3.8s ease-in-out infinite;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-slp-in,
   .animate-slp-ring,
@@ -230,7 +266,9 @@
   .ucw-skeleton,
   .ucw-watermark-logo,
   .ucw-watermark-halo,
-  .ucw-watermark-ring {
+  .ucw-watermark-ring,
+  .ucw-gold-rays,
+  .ucw-btn-sheen {
     animation: none !important;
   }
   .slp-card-lift:hover {

@@ -800,7 +800,12 @@ service cloud.firestore {
     }
 
     match /usernameIndex/{username} {
-      allow get: if isValidUsernameId(username) && existing().active == true;
+      allow get: if isValidUsernameId(username) && (
+        resource == null ||
+        existing().active == true ||
+        isAdmin() ||
+        (isSignedIn() && existing().uid == request.auth.uid)
+      );
       allow list: if false;
       allow create: if isValidUsernameId(username) &&
         isValidUsernameIndex(incoming()) &&
@@ -812,7 +817,7 @@ service cloud.firestore {
           (
             isVerifiedUser() &&
             incoming().uid == request.auth.uid &&
-            incoming().authEmail == request.auth.token.email &&
+            incoming().authEmail.lower() == request.auth.token.email.lower() &&
             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
             incoming().businessId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.businessId
           )
@@ -828,7 +833,7 @@ service cloud.firestore {
             isVerifiedUser() &&
             existing().uid == request.auth.uid &&
             incoming().uid == request.auth.uid &&
-            incoming().authEmail == request.auth.token.email
+            incoming().authEmail.lower() == request.auth.token.email.lower()
           )
         );
       allow delete: if isValidUsernameId(username) && (

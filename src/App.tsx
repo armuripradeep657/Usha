@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
+import { AdminCredentialsPrompt } from './components/AdminCredentialsPrompt';
 import { BillsView } from './components/BillsView';
 import { CustomersView } from './components/CustomersView';
 import { DashboardView } from './components/DashboardView';
@@ -198,6 +199,8 @@ function MainShell() {
           setReceiptJustCreated(false);
         }}
       />
+
+      <AdminCredentialsPrompt />
 
       <ToastStack />
     </>

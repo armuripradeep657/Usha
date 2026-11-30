@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -11,6 +12,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { FIREBASE_PROJECT_ID } from '../firebase';
 import { formatDateTime } from '../utils/format';
 import { tr, translateStatus } from '../utils/i18n';
 
@@ -36,6 +38,7 @@ export function ProfileView() {
   const [showPwd, setShowPwd] = useState(false);
   const [savingCreds, setSavingCreds] = useState(false);
   const [credError, setCredError] = useState('');
+  const [needsConsoleEnable, setNeedsConsoleEnable] = useState(false);
 
   const [newMpin, setNewMpin] = useState('');
   const [reqName, setReqName] = useState(userAccount?.displayName || '');
@@ -76,13 +79,18 @@ export function ProfileView() {
     }
 
     setSavingCreds(true);
+    setNeedsConsoleEnable(false);
     try {
-      await setOwnUsernameAndPassword({
+      const result = await setOwnUsernameAndPassword({
         username: cleanUname,
         password: passwordInput.trim() || undefined,
       });
-      setPasswordInput('');
-      setConfirmPwd('');
+      if (result.needsConsoleEnable) {
+        setNeedsConsoleEnable(true);
+      } else {
+        setPasswordInput('');
+        setConfirmPwd('');
+      }
     } catch (err) {
       setCredError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -238,6 +246,27 @@ export function ProfileView() {
           <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{credError}</p>
         )}
 
+        {needsConsoleEnable && (
+          <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-amber-900 dark:text-amber-200 space-y-1.5">
+            <p className="font-bold">
+              {tr(
+                lang,
+                'Username reserved! Enable "Email/Password" in Firebase Console to activate password sign-in:',
+                'యూజర్‌నేమ్ సేవ్ అయింది! పాస్‌వర్డ్ లాగిన్ యాక్టివేట్ చేయడానికి Firebase Console లో "Email/Password" ఆన్ చేయండి:',
+              )}
+            </p>
+            <a
+              href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 font-bold underline text-[#0A2240] dark:text-cyan-300"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              {tr(lang, 'Open Firebase Authentication Providers', 'Firebase Authentication తెరవండి')}
+            </a>
+          </div>
+        )}
+
         <div className="flex justify-end">
           <button
             type="submit"
@@ -246,6 +275,8 @@ export function ProfileView() {
           >
             {savingCreds
               ? tr(lang, 'Saving...', 'సేవ్ అవుతోంది...')
+              : needsConsoleEnable
+              ? tr(lang, 'Retry & Activate Password', 'మళ్ళీ ప్రయత్నించి యాక్టివేట్ చేయి')
               : tr(lang, 'Save Username & Password', 'యూజర్‌నేమ్ & పాస్‌వర్డ్ సేవ్ చేయి')}
           </button>
         </div>
