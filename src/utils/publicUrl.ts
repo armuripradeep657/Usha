@@ -160,6 +160,9 @@ export function probeVerifiedPublicOrigin(force = false): Promise<string> {
   return probePromise;
 }
 
+export const DEFAULT_LIVE_PUBLIC_APP_URL =
+  'https://usha-cement-work-1021771818043.asia-southeast1.run.app';
+
 /**
  * Resolves the best public app origin for customer bill links:
  * 1. If the owner configured a custom public live URL in Settings, use it.
@@ -167,7 +170,8 @@ export function probeVerifiedPublicOrigin(force = false): Promise<string> {
  *    use `window.location.origin` directly.
  * 3. If running on AI Studio private dev (`ais-dev-*`) AND the server probe confirmed
  *    that `ais-pre-*` is live (HTTP 200), use that verified public shared URL.
- * 4. Otherwise fall back to `window.location.origin` (never a dead 404 URL).
+ * 4. Otherwise use the live deployed Cloud Run URL (`DEFAULT_LIVE_PUBLIC_APP_URL`) so
+ *    customers can always open shared links directly without 403/404 errors.
  */
 export function getPublicAppOrigin(): string {
   if (typeof window !== 'undefined') {
@@ -191,12 +195,16 @@ export function getPublicAppOrigin(): string {
       return verifiedLiveSharedOrigin;
     }
 
+    if (DEFAULT_LIVE_PUBLIC_APP_URL) {
+      return DEFAULT_LIVE_PUBLIC_APP_URL;
+    }
+
     if (currentOrigin) {
       return currentOrigin;
     }
   }
 
-  return getConfiguredPublicAppUrl();
+  return getConfiguredPublicAppUrl() || DEFAULT_LIVE_PUBLIC_APP_URL;
 }
 
 export function isCustomerLinkPrivateDev(): boolean {

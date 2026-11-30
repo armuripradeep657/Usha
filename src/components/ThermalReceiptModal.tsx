@@ -1127,7 +1127,7 @@ export function ThermalReceiptModal({
                   <img
                     src={business?.logoUrl || COMPANY_LOGO_URL}
                     alt=""
-                    className="w-56 h-56 sm:w-68 sm:h-68 object-contain opacity-[0.09]"
+                    className="w-56 h-56 sm:w-64 sm:h-64 rounded-full object-cover opacity-[0.06]"
                   />
                 </div>
                 <div className="relative z-10 space-y-4">
@@ -1385,8 +1385,8 @@ export function ThermalReceiptModal({
                     src={business?.logoUrl || COMPANY_LOGO_URL}
                     alt=""
                     className={`${
-                      paperWidth === '58mm' ? 'w-36 h-36' : 'w-48 h-48'
-                    } object-contain opacity-[0.1]`}
+                      paperWidth === '58mm' ? 'w-36 h-36' : 'w-44 h-44'
+                    } rounded-full object-cover opacity-[0.07]`}
                   />
                 </div>
                 <div className="relative z-10">

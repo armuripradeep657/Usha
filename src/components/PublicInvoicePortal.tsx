@@ -35,7 +35,6 @@ import {
 import { generateBillShareImage, generateInvoicePdf } from '../utils/pdf';
 import { buildCustomerInvoiceUrl } from '../utils/publicUrl';
 import { buildUpiPaymentLinks } from '../utils/upi';
-import { AnimatedLogoWatermark } from './AnimatedLogoWatermark';
 import { BarcodeGraphic } from './BarcodeGraphic';
 import { SafeImage } from './SafeImage';
 
@@ -606,9 +605,6 @@ export function PublicInvoicePortal({ token }: { token: string }) {
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] dark:bg-slate-950 py-8 px-4 relative">
-      {/* Centered Animated Logo Watermark */}
-      <AnimatedLogoWatermark src={logoSrc} />
-
       <div className="max-w-2xl mx-auto relative z-10 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5 no-print">
           <div className="flex items-center gap-2">
@@ -703,7 +699,7 @@ export function PublicInvoicePortal({ token }: { token: string }) {
               <img
                 src={logoSrc}
                 alt=""
-                className="w-56 h-56 sm:w-72 sm:h-72 object-contain opacity-[0.09]"
+                className="w-56 h-56 sm:w-64 sm:h-64 rounded-full object-cover opacity-[0.06]"
               />
             </div>
             <div className="relative z-10 space-y-6">
