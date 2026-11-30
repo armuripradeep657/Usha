@@ -215,12 +215,3 @@ export function translateStatus(status: string | undefined | null, lang: AppLang
   };
   return map[clean.toLowerCase()] || clean;
 }
-
-export function translateGstType(gstType: string | undefined | null, lang: AppLang): string {
-  const clean = (gstType || '').trim();
-  if (lang !== 'te') return clean;
-  if (clean === 'CGST_SGST') return 'సీజీఎస్టీ + ఎస్‌జీఎస్టీ';
-  if (clean === 'IGST') return 'ఐజీఎస్టీ';
-  if (clean === 'NONE') return 'జీఎస్టీ లేదు';
-  return clean;
-}

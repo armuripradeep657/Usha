@@ -1,9 +1,7 @@
 import 'dotenv/config';
-import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import http from 'http';
-import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -13,199 +11,65 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
 
-function loadFirebaseProjectId(): string {
+function loadFirebaseConfig(): { projectId: string; databaseId: string } {
+  let projectId = 'resounding-hall-tbvhw';
+  let databaseId = 'ai-studio-bdf559cf-3388-4d17-81a4-690adff8216d';
   try {
     const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
-      const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+      const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
       if (typeof raw.projectId === 'string' && raw.projectId.trim()) {
-        return raw.projectId.trim();
+        projectId = raw.projectId.trim();
+      }
+      if (typeof raw.firestoreDatabaseId === 'string' && raw.firestoreDatabaseId.trim()) {
+        databaseId = raw.firestoreDatabaseId.trim();
       }
     }
   } catch {
-    // Fallback to known project ID if file cannot be read
+    // Fallback to known project & database IDs if file cannot be read
   }
-  return 'resounding-hall-tbvhw';
+  return { projectId, databaseId };
 }
 
-const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
-const GOOGLE_CERT_URL =
-  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+const { projectId: FIREBASE_PROJECT_ID, databaseId: FIRESTORE_DATABASE_ID } = loadFirebaseConfig();
+const PUBLIC_TOKEN_REGEX = /^[a-zA-Z0-9_-]{6,128}$/;
 
-interface CertCache {
-  certs: Record<string, string>;
-  expiresAt: number;
-  fetchedAt: number;
-}
-
-let certCache: CertCache | null = null;
-
-async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
-  const now = Date.now();
-  if (!forceRefresh && certCache && now < certCache.expiresAt) {
-    return certCache.certs;
+function decodeFirestoreValue(val: Record<string, unknown> | undefined): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return String(val.stringValue ?? '');
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('timestampValue' in val) return String(val.timestampValue ?? '');
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    const arr = (val.arrayValue as { values?: Array<Record<string, unknown>> })?.values || [];
+    return arr.map((item) => decodeFirestoreValue(item));
   }
-
-  const resp = await fetch(GOOGLE_CERT_URL, {
-    method: 'GET',
-    signal: AbortSignal.timeout(6000),
-  });
-  if (!resp.ok) {
-    if (certCache) return certCache.certs;
-    throw new Error(`Failed to fetch public token certificates (${resp.status})`);
-  }
-
-  const certs = (await resp.json()) as Record<string, string>;
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeSec = maxAgeMatch ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1]))) : 3600;
-
-  certCache = {
-    certs,
-    fetchedAt: now,
-    expiresAt: now + maxAgeSec * 1000,
-  };
-  return certs;
-}
-
-interface VerifiedFirebaseToken {
-  uid: string;
-  email: string;
-  emailVerified: boolean;
-}
-
-function decodeBase64UrlJson<T>(segment: string): T | null {
-  try {
-    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
-    const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
-    const json = Buffer.from(normalized + pad, 'base64').toString('utf8');
-    return JSON.parse(json) as T;
-  } catch {
-    return null;
-  }
-}
-
-async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseToken | null> {
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const [headerB64, payloadB64, signatureB64] = parts;
-  if (!headerB64 || !payloadB64 || !signatureB64) return null;
-
-  const header = decodeBase64UrlJson<{ alg?: string; kid?: string; typ?: string }>(headerB64);
-  const payload = decodeBase64UrlJson<{
-    aud?: string;
-    iss?: string;
-    sub?: string;
-    exp?: number;
-    iat?: number;
-    auth_time?: number;
-    email?: string;
-    email_verified?: boolean;
-  }>(payloadB64);
-
-  if (!header || !payload) return null;
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) return null;
-
-  let certs = await getFirebasePublicCerts(false);
-  let pem = certs[header.kid];
-  if (!pem && (!certCache || Date.now() - certCache.fetchedAt > 60_000)) {
-    certs = await getFirebasePublicCerts(true);
-    pem = certs[header.kid];
-  }
-  if (!pem) return null;
-
-  const normalizedSig = signatureB64.replace(/-/g, '+').replace(/_/g, '/');
-  const sigPad = normalizedSig.length % 4 === 0 ? '' : '='.repeat(4 - (normalizedSig.length % 4));
-  const signature = Buffer.from(normalizedSig + sigPad, 'base64');
-
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${headerB64}.${payloadB64}`);
-  verifier.end();
-  if (!verifier.verify(pem, signature)) return null;
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (payload.aud !== FIREBASE_PROJECT_ID) return null;
-  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
-  if (typeof payload.sub !== 'string' || payload.sub.length === 0 || payload.sub.length > 128) return null;
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
-  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
-  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) return null;
-
-  return {
-    uid: payload.sub,
-    email: typeof payload.email === 'string' ? payload.email.toLowerCase() : '',
-    emailVerified: payload.email_verified === true,
-  };
-}
-
-interface AuthenticatedRequest extends Request {
-  firebaseUser?: VerifiedFirebaseToken;
-}
-
-async function requireVerifiedAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  try {
-    const authHeader = req.headers.authorization || '';
-    if (!authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ ok: false, error: 'Authentication token required.' });
+  if ('mapValue' in val) {
+    const fields =
+      (val.mapValue as { fields?: Record<string, Record<string, unknown>> })?.fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(v);
     }
-    const token = authHeader.slice(7).trim();
-    if (!token || token.length > 8192) {
-      return res.status(401).json({ ok: false, error: 'Invalid authentication token.' });
-    }
-
-    const verified = await verifyFirebaseIdToken(token);
-    if (!verified) {
-      return res.status(401).json({ ok: false, error: 'Authentication token is invalid or expired.' });
-    }
-    if (!verified.emailVerified) {
-      return res.status(403).json({ ok: false, error: 'Verified Google account required.' });
-    }
-
-    req.firebaseUser = verified;
-    return next();
-  } catch {
-    return res.status(401).json({ ok: false, error: 'Unable to verify authentication session.' });
+    return out;
   }
+  return undefined;
 }
 
-function isDisallowedHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    lower === 'localhost' ||
-    lower.endsWith('.localhost') ||
-    lower.endsWith('.local') ||
-    lower === 'metadata.google.internal'
-  ) {
-    return true;
+function decodeFirestoreDocument(docJson: {
+  fields?: Record<string, Record<string, unknown>>;
+}): Record<string, unknown> {
+  const fields = docJson.fields || {};
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    result[key] = decodeFirestoreValue(value);
   }
-
-  const ipVersion = net.isIP(lower);
-  if (ipVersion === 4) {
-    const parts = lower.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-  } else if (ipVersion === 6) {
-    if (lower === '::1' || lower === '::' || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function validateSafeHttpsUrl(rawUrl: string): URL | null {
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== 'https:') return null;
-    if (!parsed.hostname || isDisallowedHost(parsed.hostname)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+  return result;
 }
 
 function createRateLimiter(windowMs: number, maxRequests: number) {
@@ -249,18 +113,28 @@ function isAllowedApiOrigin(originHeader: string, req: Request): boolean {
     return false;
   }
 
-  const hostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  const hostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '')
+    .toString()
+    .split(',')[0]
+    .trim();
   if (hostHeader && parsedOrigin.host.toLowerCase() === hostHeader.toLowerCase()) {
     return true;
   }
 
-  const configuredAppUrl = process.env.APP_URL?.trim();
-  if (configuredAppUrl) {
+  const configuredUrls = [process.env.APP_URL?.trim(), process.env.SHARED_APP_URL?.trim()].filter(
+    (v): v is string => Boolean(v),
+  );
+  for (const rawUrl of configuredUrls) {
     try {
-      const appOrigin = new URL(configuredAppUrl).origin;
-      if (parsedOrigin.origin === appOrigin) return true;
+      const parsed = new URL(rawUrl);
+      if (parsedOrigin.origin === parsed.origin) return true;
+      if (parsed.hostname.startsWith('ais-dev-') && parsed.hostname.endsWith('.run.app')) {
+        const sharedUrl = new URL(parsed.origin);
+        sharedUrl.hostname = `ais-pre-${parsed.hostname.slice('ais-dev-'.length)}`;
+        if (parsedOrigin.origin === sharedUrl.origin) return true;
+      }
     } catch {
-      // Ignore malformed APP_URL
+      // Ignore malformed configured URL
     }
   }
 
@@ -272,15 +146,6 @@ function isAllowedApiOrigin(originHeader: string, req: Request): boolean {
   }
 
   return false;
-}
-
-function sanitizePhone(input: unknown): string {
-  if (typeof input !== 'string') return '';
-  const digits = input.replace(/[^\d+]/g, '').slice(0, 20);
-  if (!digits) return '';
-  if (digits.startsWith('+')) return digits;
-  if (digits.length === 10) return `+91${digits}`;
-  return `+${digits}`;
 }
 
 async function startServer() {
@@ -314,7 +179,7 @@ async function startServer() {
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       res.setHeader('Access-Control-Max-Age', '600');
     }
@@ -325,163 +190,132 @@ async function startServer() {
   });
 
   const apiLimiter = createRateLimiter(60_000, 60);
-  const messagingLimiter = createRateLimiter(60_000, 30);
   app.use('/api', apiLimiter);
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
-      service: 'usha-cement-work-billing',
+      service: 'slp-cement-work-billing',
       timestamp: new Date().toISOString(),
     });
   });
 
-  app.post(
-    '/api/messaging/whatsapp',
-    messagingLimiter,
-    requireVerifiedAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const { to, message, billNumber } = req.body ?? {};
-        const phone = sanitizePhone(to);
-        const bodyText = typeof message === 'string' ? message.trim().slice(0, 1000) : '';
-        const billNo = typeof billNumber === 'string' ? billNumber.trim().slice(0, 40) : '';
+  // Cached probe so private ais-dev containers only rewrite links to ais-pre once the Shared App is actually live
+  const publicOriginProbeCache = new Map<string, { live: boolean; checkedAt: number }>();
 
-        if (!phone || phone.length < 8) {
-          return res.status(400).json({ ok: false, error: 'Valid recipient mobile number is required.' });
-        }
-        if (!bodyText) {
-          return res.status(400).json({ ok: false, error: 'Message text is required.' });
-        }
+  app.get('/api/public-origin-status', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawHost = (req.headers['x-forwarded-host'] || req.headers.host || '')
+      .toString()
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
 
-        const waAccessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
-        const waPhoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
-        const waUrl = `https://wa.me/${phone.replace(/^\+/, '')}?text=${encodeURIComponent(bodyText)}`;
+    if (!rawHost) {
+      return res.json({ isPublicReady: false, livePublicOrigin: '' });
+    }
 
-        if (waAccessToken && /^\d{5,30}$/.test(waPhoneNumberId)) {
-          const graphEndpoint = `https://graph.facebook.com/v20.0/${waPhoneNumberId}/messages`;
-          const apiResp = await fetch(graphEndpoint, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${waAccessToken}`,
-            },
-            body: JSON.stringify({
-              messaging_product: 'whatsapp',
-              to: phone.replace(/^\+/, ''),
-              type: 'text',
-              text: { preview_url: true, body: bodyText },
-            }),
-            signal: AbortSignal.timeout(8000),
-          });
+    const hostOnly = rawHost.split(':')[0];
+    const isLocal =
+      hostOnly === 'localhost' || hostOnly === '127.0.0.1' || hostOnly.endsWith('.local');
+    const isPrivateDev = hostOnly.startsWith('ais-dev-');
 
-          if (apiResp.ok) {
-            const data = (await apiResp.json().catch(() => ({}))) as {
-              messages?: Array<{ id?: string }>;
-            };
-            return res.json({
-              ok: true,
-              mode: 'cloud_api',
-              billNumber: billNo,
-              providerMessageId: data.messages?.[0]?.id || '',
-              shareUrl: waUrl,
-            });
-          }
-        }
+    if (!isLocal && !isPrivateDev) {
+      return res.json({
+        isPublicReady: true,
+        livePublicOrigin: `https://${rawHost}`,
+      });
+    }
 
+    if (isPrivateDev) {
+      const candidateOrigin = `https://${rawHost.replace(/^ais-dev-/i, 'ais-pre-')}`;
+      const cached = publicOriginProbeCache.get(candidateOrigin);
+      const now = Date.now();
+      if (cached && now - cached.checkedAt < 20_000) {
         return res.json({
-          ok: true,
-          mode: 'share_fallback',
-          billNumber: billNo,
-          shareUrl: waUrl,
+          isPublicReady: cached.live,
+          livePublicOrigin: cached.live ? candidateOrigin : '',
+          sharedCandidateOrigin: candidateOrigin,
         });
-      } catch (err) {
-        const msg =
-          !isProd && err instanceof Error
-            ? err.message
-            : 'Unable to dispatch WhatsApp notification right now.';
-        return res.status(500).json({ ok: false, error: msg });
       }
-    },
-  );
 
-  app.post(
-    '/api/messaging/sms',
-    messagingLimiter,
-    requireVerifiedAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
+      let live = false;
       try {
-        const { to, message, billNumber, senderId, dltTemplateId } = req.body ?? {};
-        const phone = sanitizePhone(to);
-        const bodyText = typeof message === 'string' ? message.trim().slice(0, 600) : '';
-        const billNo = typeof billNumber === 'string' ? billNumber.trim().slice(0, 40) : '';
-        const cleanSenderId =
-          typeof senderId === 'string' && /^[A-Za-z0-9]{3,12}$/.test(senderId.trim())
-            ? senderId.trim()
-            : (process.env.SMS_SENDER_ID || 'USHACW').trim().slice(0, 12);
-        const cleanTemplateId =
-          typeof dltTemplateId === 'string' ? dltTemplateId.trim().slice(0, 64) : '';
-
-        if (!phone || phone.length < 8) {
-          return res.status(400).json({ ok: false, error: 'Valid recipient mobile number is required.' });
-        }
-        if (!bodyText) {
-          return res.status(400).json({ ok: false, error: 'SMS text is required.' });
-        }
-
-        const smsUrl = `sms:${phone}?body=${encodeURIComponent(bodyText)}`;
-        const smsProviderRaw = (process.env.SMS_PROVIDER_URL || '').trim();
-        const smsApiKey = (process.env.SMS_API_KEY || '').trim();
-        const safeSmsProviderUrl = smsProviderRaw ? validateSafeHttpsUrl(smsProviderRaw) : null;
-
-        if (safeSmsProviderUrl && smsApiKey) {
-          const providerResp = await fetch(safeSmsProviderUrl.toString(), {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${smsApiKey}`,
-              'x-api-key': smsApiKey,
-            },
-            body: JSON.stringify({
-              to: phone,
-              message: bodyText,
-              senderId: cleanSenderId,
-              dltTemplateId: cleanTemplateId,
-              billNumber: billNo,
-            }),
-            signal: AbortSignal.timeout(8000),
-          });
-
-          if (providerResp.ok) {
-            const data = (await providerResp.json().catch(() => ({}))) as {
-              messageId?: string;
-              id?: string;
-            };
-            return res.json({
-              ok: true,
-              mode: 'provider_api',
-              billNumber: billNo,
-              providerMessageId: data.messageId || data.id || '',
-              shareUrl: smsUrl,
-            });
-          }
-        }
-
-        return res.json({
-          ok: true,
-          mode: 'share_fallback',
-          billNumber: billNo,
-          shareUrl: smsUrl,
+        const probeResp = await fetch(`${candidateOrigin}/api/health`, {
+          method: 'GET',
+          signal: AbortSignal.timeout(2500),
         });
-      } catch (err) {
-        const msg =
-          !isProd && err instanceof Error
-            ? err.message
-            : 'Unable to dispatch SMS notification right now.';
-        return res.status(500).json({ ok: false, error: msg });
+        live = probeResp.ok;
+      } catch {
+        live = false;
       }
-    },
-  );
+
+      publicOriginProbeCache.set(candidateOrigin, { live, checkedAt: now });
+      return res.json({
+        isPublicReady: live,
+        livePublicOrigin: live ? candidateOrigin : '',
+        sharedCandidateOrigin: candidateOrigin,
+      });
+    }
+
+    return res.json({ isPublicReady: false, livePublicOrigin: '' });
+  });
+
+  app.get('/api/public-invoice/:token', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const rawToken = typeof req.params.token === 'string' ? req.params.token.trim() : '';
+    if (!PUBLIC_TOKEN_REGEX.test(rawToken)) {
+      return res.status(400).json({ ok: false, error: 'Invalid invoice link token.' });
+    }
+
+    try {
+      const fsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        FIREBASE_PROJECT_ID,
+      )}/databases/${encodeURIComponent(
+        FIRESTORE_DATABASE_ID,
+      )}/documents/publicInvoices/${encodeURIComponent(rawToken)}`;
+
+      const resp = await fetch(fsUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (resp.status === 404) {
+        return res.status(404).json({
+          ok: false,
+          notFound: true,
+          error: 'Invoice link not found or has expired.',
+        });
+      }
+
+      if (!resp.ok) {
+        return res.status(502).json({
+          ok: false,
+          error: `Unable to load invoice right now (HTTP ${resp.status}).`,
+        });
+      }
+
+      const rawDoc = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
+      const invoice = decodeFirestoreDocument(rawDoc);
+
+      if (invoice.revoked === true) {
+        return res.status(410).json({
+          ok: false,
+          revoked: true,
+          error: 'This invoice share link was revoked by the merchant.',
+        });
+      }
+
+      return res.json({ ok: true, invoice });
+    } catch (err) {
+      const msg =
+        !isProd && err instanceof Error
+          ? err.message
+          : 'Unable to reach invoice server right now. Please retry.';
+      return res.status(502).json({ ok: false, error: msg });
+    }
+  });
 
   if (!isProd) {
     const disableHmr = process.env.DISABLE_HMR === 'true';
@@ -583,7 +417,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Usha Cement Work server listening on http://0.0.0.0:${PORT}`);
+    console.log(`SLP Cement Work server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

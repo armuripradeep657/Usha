@@ -246,8 +246,8 @@ export function LoginView() {
           <p className="mt-4 text-sm sm:text-base text-slate-200 max-w-md leading-relaxed">
             {tr(
               lang,
-              "Built for Sri Hari's Usha Cement Work — instant POS billing, GST calculations, 58mm/80mm thermal receipts, UPI QR payments, and real-time multi-device cloud sync.",
-              'శ్రీ హరి గారి ఉషా సిమెంట్ వర్క్స్ కోసం ప్రత్యేకంగా రూపొందించబడింది — తక్షణ బిల్లింగ్, జీఎస్‌టీ లెక్కింపు, 58మిమీ/80మిమీ థర్మల్ రసీదులు, యూపీఐ QR చెల్లింపులు మరియు రియల్-టైమ్ క్లౌడ్ సింక్.',
+              "Built for Sri Hari's Usha Cement Work — instant POS billing, 58mm/80mm thermal receipts, UPI QR payments, and real-time multi-device cloud sync.",
+              'శ్రీ హరి గారి ఉషా సిమెంట్ వర్క్స్ కోసం ప్రత్యేకంగా రూపొందించబడింది — తక్షణ బిల్లింగ్, 58మిమీ/80మిమీ థర్మల్ రసీదులు, యూపీఐ QR చెల్లింపులు మరియు రియల్-టైమ్ క్లౌడ్ సింక్.',
             )}
           </p>
         </motion.div>

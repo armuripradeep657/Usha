@@ -341,6 +341,7 @@ export interface PublicInvoice {
   paymentStatus: PaymentStatus;
   upiId?: string;
   upiName?: string;
+  upiQrImage?: string;
   verificationBarcode?: string;
   createdAt?: TimestampLike;
   updatedAt?: TimestampLike;
@@ -446,6 +447,7 @@ export interface BusinessSettings {
   smsSenderId?: string;
   smsDltTemplateId?: string;
   catalogLanguage?: 'en' | 'te';
+  publicAppUrl?: string;
   updatedAt?: TimestampLike;
 }
 
@@ -546,6 +548,7 @@ export type AppView =
   | 'invoices'
   | 'receipts'
   | 'products'
+  | 'showroom'
   | 'inventory'
   | 'customers'
   | 'cashbook'

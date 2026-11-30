@@ -15,15 +15,16 @@ import { POSView } from './components/POSView';
 import { ProductsView } from './components/ProductsView';
 import { ProfileView } from './components/ProfileView';
 import { PublicInvoicePortal } from './components/PublicInvoicePortal';
-import { PWAInstallPopup } from './components/PWAInstallPopup';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
+import { Showroom3DView } from './components/Showroom3DView';
 import { SplashScreen } from './components/SplashScreen';
 import { ThermalReceiptModal } from './components/ThermalReceiptModal';
 import { ToastStack } from './components/ToastStack';
 import { VerifyScannerView } from './components/VerifyScannerView';
 import { AppProvider, useApp } from './context/AppContext';
 import type { AppView, Bill, BillItem } from './types';
+import { probeVerifiedPublicOrigin } from './utils/publicUrl';
 
 function MainShell() {
   const { authReady, firebaseUser, userAccount, isMpinLocked, billItems } = useApp();
@@ -31,11 +32,13 @@ function MainShell() {
   const [activeView, setActiveView] = useState<AppView>('pos');
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [receiptBill, setReceiptBill] = useState<Bill | null>(null);
+  const [receiptJustCreated, setReceiptJustCreated] = useState(false);
   const [editingBill, setEditingBill] = useState<Bill | null>(null);
   const [editingItems, setEditingItems] = useState<BillItem[]>([]);
   const [editingApprovalId, setEditingApprovalId] = useState<string | undefined>(undefined);
 
   useEffect(() => {
+    void probeVerifiedPublicOrigin();
     const timer = window.setTimeout(() => setShowSplash(false), 750);
     return () => window.clearTimeout(timer);
   }, []);
@@ -52,7 +55,6 @@ function MainShell() {
     return (
       <>
         <LoginView />
-        <PWAInstallPopup />
         <ToastStack />
       </>
     );
@@ -69,10 +71,18 @@ function MainShell() {
     setActiveView('pos');
   };
 
+  if (activeView === 'showroom') {
+    return (
+      <>
+        <Showroom3DView onBack={() => setActiveView('products')} />
+        <ToastStack />
+      </>
+    );
+  }
+
   return (
     <>
       <OfflineIndicator />
-      <PWAInstallPopup />
       <NavigationShell
         activeView={activeView}
         onNavigate={(v) => {
@@ -88,7 +98,10 @@ function MainShell() {
         {activeView === 'dashboard' && (
           <DashboardView
             onNavigate={setActiveView}
-            onPrintBill={(bill) => setReceiptBill(bill)}
+            onPrintBill={(bill) => {
+              setReceiptJustCreated(false);
+              setReceiptBill(bill);
+            }}
           />
         )}
         {activeView === 'pos' && (
@@ -103,6 +116,7 @@ function MainShell() {
               setActiveView('bills');
             }}
             onBillCreated={(created) => {
+              setReceiptJustCreated(true);
               setReceiptBill(created);
             }}
           />
@@ -110,32 +124,61 @@ function MainShell() {
         {activeView === 'bills' && (
           <BillsView
             mode="history"
-            onPrintReceipt={(bill) => setReceiptBill(bill)}
+            onPrintReceipt={(bill) => {
+              setReceiptJustCreated(false);
+              setReceiptBill(bill);
+            }}
             onEditBill={handleOpenEditBill}
           />
         )}
         {activeView === 'invoices' && (
           <BillsView
             mode="invoices"
-            onPrintReceipt={(bill) => setReceiptBill(bill)}
+            onPrintReceipt={(bill) => {
+              setReceiptJustCreated(false);
+              setReceiptBill(bill);
+            }}
             onEditBill={handleOpenEditBill}
           />
         )}
         {activeView === 'receipts' && (
           <BillsView
             mode="receipts"
-            onPrintReceipt={(bill) => setReceiptBill(bill)}
+            onPrintReceipt={(bill) => {
+              setReceiptJustCreated(false);
+              setReceiptBill(bill);
+            }}
             onEditBill={handleOpenEditBill}
           />
         )}
         {activeView === 'verify' && (
-          <VerifyScannerView onPrintReceipt={(bill) => setReceiptBill(bill)} />
+          <VerifyScannerView
+            onPrintReceipt={(bill) => {
+              setReceiptJustCreated(false);
+              setReceiptBill(bill);
+            }}
+          />
         )}
         {activeView === 'profile' && <ProfileView />}
-        {activeView === 'products' && <ProductsView initialTab="catalog" />}
-        {activeView === 'inventory' && <ProductsView initialTab="history" />}
+        {activeView === 'products' && (
+          <ProductsView
+            initialTab="catalog"
+            onOpenShowroom={() => setActiveView('showroom')}
+          />
+        )}
+        {activeView === 'inventory' && (
+          <ProductsView
+            initialTab="history"
+            onOpenShowroom={() => setActiveView('showroom')}
+          />
+        )}
         {activeView === 'customers' && (
-          <CustomersView onOpenBill={(bill) => setReceiptBill(bill)} />
+          <CustomersView
+            onOpenBill={(bill) => {
+              setReceiptJustCreated(false);
+              setReceiptBill(bill);
+            }}
+          />
         )}
         {activeView === 'cashbook' && <OperationsView />}
         {activeView === 'payments' && <PaymentsView />}
@@ -155,7 +198,11 @@ function MainShell() {
       <ThermalReceiptModal
         bill={receiptBill}
         items={receiptItems}
-        onClose={() => setReceiptBill(null)}
+        justCreated={receiptJustCreated}
+        onClose={() => {
+          setReceiptBill(null);
+          setReceiptJustCreated(false);
+        }}
       />
 
       <ToastStack />
@@ -163,13 +210,61 @@ function MainShell() {
   );
 }
 
-export default function App() {
-  const publicToken =
-    typeof window !== 'undefined'
-      ? new URLSearchParams(window.location.search).get('invoice')
-      : null;
+function extractPublicInvoiceToken(): string | null {
+  if (typeof window === 'undefined') return null;
 
-  if (publicToken && /^[a-zA-Z0-9_-]{16,128}$/.test(publicToken)) {
+  const candidates: Array<string | null> = [];
+  try {
+    const params = new URLSearchParams(window.location.search);
+    candidates.push(params.get('invoice'), params.get('bill'), params.get('token'));
+  } catch {
+    // ignore malformed query
+  }
+
+  const pathMatch = window.location.pathname.match(/^\/(?:invoice|bill)\/([^/?#]+)/i);
+  if (pathMatch?.[1]) {
+    try {
+      candidates.push(decodeURIComponent(pathMatch[1]));
+    } catch {
+      candidates.push(pathMatch[1]);
+    }
+  }
+
+  const hashMatch = window.location.hash.match(/invoice=([^&#\s]+)/i);
+  if (hashMatch?.[1]) {
+    try {
+      candidates.push(decodeURIComponent(hashMatch[1]));
+    } catch {
+      candidates.push(hashMatch[1]);
+    }
+  }
+
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const cleaned = raw.trim().replace(/[.,;:!?)\]}>'"]+$/g, '');
+    if (/^[a-zA-Z0-9_-]{6,128}$/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
+export default function App() {
+  const [publicToken, setPublicToken] = useState<string | null>(() =>
+    extractPublicInvoiceToken(),
+  );
+
+  useEffect(() => {
+    const onLocationChange = () => setPublicToken(extractPublicInvoiceToken());
+    window.addEventListener('popstate', onLocationChange);
+    window.addEventListener('hashchange', onLocationChange);
+    return () => {
+      window.removeEventListener('popstate', onLocationChange);
+      window.removeEventListener('hashchange', onLocationChange);
+    };
+  }, []);
+
+  if (publicToken) {
     return (
       <ErrorBoundary>
         <PublicInvoicePortal token={publicToken} />

@@ -10,18 +10,51 @@ import {
 } from '../utils/i18n';
 
 export function PaymentsView() {
-  const { payments, bills, catalogLanguage, recordPayment } = useApp();
+  const { payments, bills, catalogLanguage, recordPayment, pushToast } = useApp();
   const lang = catalogLanguage;
   const [search, setSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState<string>('ALL');
   const [collectingBillId, setCollectingBillId] = useState<string>('');
   const [payAmount, setPayAmount] = useState<string>('');
   const [payMethod, setPayMethod] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Other'>('Cash');
+  const [payRef, setPayRef] = useState<string>('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const handleCollect = async (
+    billId: string,
+    amount: number,
+    method: 'Cash' | 'UPI' | 'Bank Transfer' | 'Other',
+    resetForm = false,
+    reference?: string,
+  ) => {
+    if (busyId) return;
+    setBusyId(billId);
+    try {
+      await recordPayment(billId, amount, method, reference);
+      if (resetForm) {
+        setCollectingBillId('');
+        setPayAmount('');
+        setPayRef('');
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: tr(lang, 'Payment recording failed', 'చెల్లింపు నమోదు విఫలమైంది'),
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const pendingBills = useMemo(
     () =>
       bills.filter(
-        (b) => !b.isDeleted && b.billStatus === 'active' && b.pendingBalance > 0.01,
+        (b) =>
+          !b.isDeleted &&
+          b.billStatus === 'active' &&
+          b.paymentStatus !== 'paid' &&
+          Number(b.pendingBalance || 0) > 0.01,
       ),
     [bills],
   );
@@ -127,17 +160,27 @@ export function PaymentsView() {
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    onClick={() => void recordPayment(b.id, b.pendingBalance, 'UPI')}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                    disabled={busyId === b.id}
+                    onClick={() => void handleCollect(b.id, b.pendingBalance, 'UPI')}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#5F259F] hover:opacity-95 text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer"
                   >
-                    ✓ {tr(lang, 'Got UPI', 'UPI')}
+                    ✓ {tr(lang, 'UPI', 'UPI')}
                   </button>
                   <button
                     type="button"
-                    onClick={() => void recordPayment(b.id, b.pendingBalance, 'Cash')}
-                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                    disabled={busyId === b.id}
+                    onClick={() => void handleCollect(b.id, b.pendingBalance, 'Cash')}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer"
                   >
                     ✓ {tr(lang, 'Cash', 'నగదు')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === b.id}
+                    onClick={() => void handleCollect(b.id, b.pendingBalance, 'Bank Transfer')}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0A2240] hover:bg-[#1D4ED8] text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    ✓ {tr(lang, 'Bank', 'బ్యాంక్')}
                   </button>
                 </div>
               </div>
@@ -152,7 +195,7 @@ export function PaymentsView() {
                 const found = pendingBills.find((b) => b.id === id);
                 setPayAmount(found ? String(found.pendingBalance) : '');
               }}
-              className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
             >
               <option value="">
                 {tr(lang, 'Or enter partial payment for invoice...', 'లేదా పాక్షిక చెల్లింపు కోసం బిల్ ఎంచుకోండి...')}
@@ -170,7 +213,7 @@ export function PaymentsView() {
               value={payAmount}
               onChange={(e) => setPayAmount(e.target.value)}
               placeholder={tr(lang, 'Amount ₹', 'మొత్తం ₹')}
-              className="w-32 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num"
+              className="w-28 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num"
             />
             <select
               value={payMethod}
@@ -182,20 +225,38 @@ export function PaymentsView() {
               <option value="Bank Transfer">{translatePaymentMethod('Bank Transfer', lang)}</option>
               <option value="Other">{translatePaymentMethod('Other', lang)}</option>
             </select>
+            <input
+              type="text"
+              value={payRef}
+              onChange={(e) => setPayRef(e.target.value)}
+              placeholder={tr(lang, 'UTR / PhonePe Ref (optional)', 'UTR రిఫరెన్స్ (ఐచ్ఛికం)')}
+              className="w-44 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+            />
             <button
               type="button"
-              disabled={!collectingBillId || Number(payAmount) <= 0}
-              onClick={async () => {
-                await recordPayment(collectingBillId, Number(payAmount), payMethod);
-                setCollectingBillId('');
-                setPayAmount('');
-              }}
+              disabled={!collectingBillId || Number(payAmount) <= 0 || Boolean(busyId)}
+              onClick={() =>
+                void handleCollect(
+                  collectingBillId,
+                  Number(payAmount),
+                  payMethod,
+                  true,
+                  payRef.trim() || undefined,
+                )
+              }
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold disabled:opacity-50 cursor-pointer"
             >
               <CheckCircle className="w-3.5 h-3.5" />
               {tr(lang, 'Record Collection', 'చెల్లింపు నమోదు చేయి')}
             </button>
           </div>
+          <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+            {tr(
+              lang,
+              'Marking any due bill paid automatically removes the QR scanner on the customer bill link and displays AMOUNT PAID.',
+              'బాకీ బిల్లును చెల్లించినట్లు మార్చగానే కస్టమర్ బిల్ లింక్‌లో QR తొలగించబడి AMOUNT PAID కనిపిస్తుంది.',
+            )}
+          </p>
         </div>
       )}
 

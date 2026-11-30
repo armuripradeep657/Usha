@@ -17,7 +17,6 @@ type ReportTab =
   | 'weekly'
   | 'monthly'
   | 'yearly'
-  | 'gst'
   | 'products'
   | 'customers'
   | 'payments'
@@ -44,7 +43,7 @@ export function ReportsView() {
     const activeBillIds = new Set(activeBills.map((b) => b.id));
 
     if (tab === 'daily' || tab === 'weekly' || tab === 'monthly' || tab === 'yearly') {
-      const buckets = new Map<string, { bills: number; sales: number; paid: number; tax: number }>();
+      const buckets = new Map<string, { bills: number; sales: number; paid: number }>();
       activeBills.forEach((b) => {
         const dt = toDate(b.createdAt) || new Date();
         let key = toYmd(dt);
@@ -57,11 +56,10 @@ export function ReportsView() {
         } else if (tab === 'yearly') {
           key = String(dt.getFullYear());
         }
-        const cur = buckets.get(key) || { bills: 0, sales: 0, paid: 0, tax: 0 };
+        const cur = buckets.get(key) || { bills: 0, sales: 0, paid: 0 };
         cur.bills += 1;
         cur.sales += b.grandTotal;
         cur.paid += b.amountPaid;
-        cur.tax += b.totalTax;
         buckets.set(key, cur);
       });
       const headers = [
@@ -69,7 +67,6 @@ export function ReportsView() {
         tr(lang, 'Invoices', 'ఇన్‌వాయిస్‌లు'),
         tr(lang, 'Gross Sales', 'మొత్తం అమ్మకాలు'),
         tr(lang, 'Collected', 'వసూలు'),
-        tr(lang, 'Total GST', 'మొత్తం జీఎస్‌టీ'),
       ];
       const rows = Array.from(buckets.entries())
         .sort((a, b) => b[0].localeCompare(a[0]))
@@ -78,7 +75,6 @@ export function ReportsView() {
           v.bills,
           Number(v.sales.toFixed(2)),
           Number(v.paid.toFixed(2)),
-          Number(v.tax.toFixed(2)),
         ]);
       const titleMap: Record<string, string> = {
         daily: tr(lang, 'Daily Sales Report', 'రోజువారీ అమ్మకాల నివేదిక'),
@@ -91,35 +87,6 @@ export function ReportsView() {
         headers,
         rows,
         countCols: new Set([1]),
-      };
-    }
-
-    if (tab === 'gst') {
-      const headers = [
-        tr(lang, 'Bill #', 'బిల్ నం'),
-        tr(lang, 'Date', 'తేదీ'),
-        tr(lang, 'Customer', 'కస్టమర్'),
-        tr(lang, 'Taxable', 'పన్నుకు లోబడినది'),
-        tr(lang, 'CGST', 'సీజీఎస్టీ'),
-        tr(lang, 'SGST', 'ఎస్‌జీఎస్టీ'),
-        tr(lang, 'IGST', 'ఐజీఎస్టీ'),
-        tr(lang, 'Total GST', 'మొత్తం జీఎస్‌టీ'),
-      ];
-      const rows = activeBills.map((b) => [
-        b.billNumber,
-        formatDate(b.createdAt),
-        resolveCustomerName(b.customerName, lang),
-        b.taxableAmount,
-        b.cgstAmount || 0,
-        b.sgstAmount || 0,
-        b.igstAmount || 0,
-        b.totalTax,
-      ]);
-      return {
-        title: tr(lang, 'GST Tax Summary Report', 'జీఎస్‌టీ పన్ను సారాంశ నివేదిక'),
-        headers,
-        rows,
-        countCols: new Set<number>(),
       };
     }
 
@@ -204,9 +171,8 @@ export function ReportsView() {
       };
     }
 
-    // Profit & Loss (Labour removed cleanly)
+    // Profit & Loss
     const totalSales = activeBills.reduce((s, b) => s + b.grandTotal, 0);
-    const totalGst = activeBills.reduce((s, b) => s + b.totalTax, 0);
     const prodCostMap = new Map(products.map((p) => [p.id, p.purchasePrice]));
     const cogs = billItems.reduce((s, it) => {
       if (!activeBillIds.has(it.billId)) return s;
@@ -218,7 +184,7 @@ export function ReportsView() {
     const shopExpenses = shopEntries
       .filter((e) => e.type === 'expense')
       .reduce((s, e) => s + e.amount, 0);
-    const netProfit = totalSales - totalGst - cogs - shopExpenses + otherIncome;
+    const netProfit = totalSales - cogs - shopExpenses + otherIncome;
 
     const headers = [
       tr(lang, 'Line Item', 'వివరం'),
@@ -226,7 +192,6 @@ export function ReportsView() {
     ];
     const rows: Array<Array<string | number>> = [
       [tr(lang, 'Gross Billed Revenue', 'మొత్తం బిల్లింగ్ ఆదాయం'), Number(totalSales.toFixed(2))],
-      [tr(lang, 'Less: GST Collected', 'తగ్గింపు: జీఎస్‌టీ వసూలు'), Number(totalGst.toFixed(2))],
       [
         tr(lang, 'Less: Cost of Goods Sold (Purchase Value)', 'తగ్గింపు: సరుకు కొనుగోలు ఖర్చు'),
         Number(cogs.toFixed(2)),
@@ -270,7 +235,6 @@ export function ReportsView() {
               { id: 'weekly', label: tr(lang, 'Weekly', 'వారపు') },
               { id: 'monthly', label: tr(lang, 'Monthly', 'నెలవారీ') },
               { id: 'yearly', label: tr(lang, 'Yearly', 'వార్షిక') },
-              { id: 'gst', label: tr(lang, 'GST Report', 'జీఎస్‌టీ నివేదిక') },
               { id: 'products', label: tr(lang, 'Product Sales', 'వస్తువుల అమ్మకాలు') },
               { id: 'customers', label: tr(lang, 'Customers', 'కస్టమర్లు') },
               { id: 'payments', label: tr(lang, 'Payments', 'చెల్లింపులు') },

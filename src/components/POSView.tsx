@@ -3,9 +3,12 @@ import { AnimatePresence, motion } from 'motion/react';
 import QRCode from 'qrcode';
 import {
   AlertCircle,
-  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   Camera,
   CheckCircle2,
+  Loader2,
+  MessageCircle,
   Minus,
   Plus,
   QrCode,
@@ -20,7 +23,6 @@ import { useApp, type CartLineInput } from '../context/AppContext';
 import type {
   Bill,
   BillItem,
-  GstType,
   PaymentMethod,
   Product,
   ProductVariant,
@@ -36,6 +38,7 @@ import {
   translateUnit,
   translateVariant,
 } from '../utils/i18n';
+import { buildUpiQrUri } from '../utils/upi';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { SafeImage } from './SafeImage';
 
@@ -56,7 +59,6 @@ export function POSView({
 }: POSViewProps) {
   const {
     business,
-    businessSettings,
     categories,
     products,
     customers,
@@ -65,16 +67,20 @@ export function POSView({
     catalogLanguage,
     createBill,
     editBill,
+    upsertCustomer,
     updateUpiSettings,
-    sendBillMessage,
     pushToast,
   } = useApp();
 
   const lang = catalogLanguage;
   const cartSectionRef = useRef<HTMLDivElement | null>(null);
+  const addedBannerTimerRef = useRef<number | null>(null);
+  const [mobileStep, setMobileStep] = useState<'catalog' | 'cart'>(editingBill ? 'cart' : 'catalog');
   const [highlightCart, setHighlightCart] = useState(false);
+  const [addedBanner, setAddedBanner] = useState<{ label: string; qty: number } | null>(null);
   const [quickUpiInput, setQuickUpiInput] = useState('');
   const [savingQuickUpi, setSavingQuickUpi] = useState(false);
+  const [savingNewCustomer, setSavingNewCustomer] = useState(false);
 
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
@@ -86,32 +92,32 @@ export function POSView({
   const [customerName, setCustomerName] = useState('');
   const [customerMobile, setCustomerMobile] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
-  const [gstType, setGstType] = useState<GstType>(
-    business?.taxEnabled ? 'CGST_SGST' : 'NONE',
-  );
   const [extraDiscount, setExtraDiscount] = useState<number>(0);
+  const [includeLabour, setIncludeLabour] = useState(false);
+  const [labourCharge, setLabourCharge] = useState<number>(0);
+  const [includeAuto, setIncludeAuto] = useState(false);
   const [autoCharge, setAutoCharge] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
+  const [paymentReference, setPaymentReference] = useState('');
   const [amountPaid, setAmountPaid] = useState<number>(0);
   const [paidManuallyEdited, setPaidManuallyEdited] = useState(false);
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [upiQrDataUrl, setUpiQrDataUrl] = useState('');
-  const [whatsAppPromptBill, setWhatsAppPromptBill] = useState<{
-    bill: Bill;
-    message: string;
-  } | null>(null);
 
   useEffect(() => {
     if (!editingBill) return;
+    setMobileStep('cart');
     setSelectedCustomerId(editingBill.customerId || '');
     setCustomerName(
       editingBill.customerName === 'Walk-in Customer' ? '' : editingBill.customerName || '',
     );
     setCustomerMobile(editingBill.customerMobile || '');
     setCustomerAddress(editingBill.customerAddress || '');
-    setGstType(editingBill.gstType || 'NONE');
-    setAutoCharge(editingBill.autoCharge || 0);
+    setIncludeLabour(Number(editingBill.labourCharge || 0) > 0);
+    setLabourCharge(Number(editingBill.labourCharge || 0));
+    setIncludeAuto(Number(editingBill.autoCharge || 0) > 0);
+    setAutoCharge(Number(editingBill.autoCharge || 0));
     setPaymentMethod(editingBill.paymentMethod || 'Cash');
     setAmountPaid(editingBill.amountPaid || 0);
     setPaidManuallyEdited(true);
@@ -126,6 +132,7 @@ export function POSView({
           barcode: it.barcode,
           imageUrl: it.imageUrl,
           quantity: it.quantity,
+          fixedUnitPrice: it.unitPrice,
           unitPrice: it.unitPrice,
           discount: it.discount,
           taxRate: it.taxRate,
@@ -160,33 +167,27 @@ export function POSView({
   const totals = useMemo(() => {
     let subtotal = 0;
     let itemDisc = 0;
-    let totalTax = 0;
     cart.forEach((item) => {
       const gross = item.quantity * item.unitPrice;
       const d = Math.min(gross, Math.max(0, item.discount || 0));
-      const net = Math.max(0, gross - d);
-      const rate = gstType === 'NONE' ? 0 : item.taxRate;
-      const tax = (net * rate) / 100;
       subtotal += gross;
       itemDisc += d;
-      totalTax += tax;
     });
 
     const discountAmount = Math.min(subtotal, itemDisc + Math.max(0, extraDiscount));
     const taxableAmount = Math.max(0, subtotal - discountAmount);
-    if (extraDiscount > 0 && subtotal - itemDisc > 0 && gstType !== 'NONE') {
-      totalTax = totalTax * (taxableAmount / (subtotal - itemDisc));
-    }
-    totalTax = Number(totalTax.toFixed(2));
-    const grandTotal = Number((taxableAmount + totalTax + Math.max(0, autoCharge)).toFixed(2));
+    const activeLabour = includeLabour ? Math.max(0, Number(labourCharge || 0)) : 0;
+    const activeAuto = includeAuto ? Math.max(0, Number(autoCharge || 0)) : 0;
+    const grandTotal = Number((taxableAmount + activeLabour + activeAuto).toFixed(2));
     return {
       subtotal: Number(subtotal.toFixed(2)),
       discountAmount: Number(discountAmount.toFixed(2)),
       taxableAmount: Number(taxableAmount.toFixed(2)),
-      totalTax,
+      labourCharge: Number(activeLabour.toFixed(2)),
+      autoCharge: Number(activeAuto.toFixed(2)),
       grandTotal,
     };
-  }, [autoCharge, cart, extraDiscount, gstType]);
+  }, [autoCharge, cart, extraDiscount, includeAuto, includeLabour, labourCharge]);
 
   useEffect(() => {
     if (!paidManuallyEdited) {
@@ -195,16 +196,31 @@ export function POSView({
   }, [paidManuallyEdited, paymentMethod, totals.grandTotal]);
 
   useEffect(() => {
-    if (paymentMethod !== 'UPI' || !upiSettings?.upiId || totals.grandTotal <= 0) {
+    if (paymentMethod !== 'UPI' || totals.grandTotal <= 0) {
+      setUpiQrDataUrl('');
+      return;
+    }
+    if (upiSettings?.activeMode === 'uploaded' && upiSettings?.uploadedQrDataUrl) {
+      setUpiQrDataUrl(upiSettings.uploadedQrDataUrl);
+      return;
+    }
+    if (!upiSettings?.upiId?.trim()) {
       setUpiQrDataUrl('');
       return;
     }
     let active = true;
     const payAmt = amountPaid > 0 ? amountPaid : totals.grandTotal;
-    const uri = `upi://pay?pa=${encodeURIComponent(upiSettings.upiId)}&pn=${encodeURIComponent(
-      upiSettings.accountHolderName || resolveOwnerName(business?.proprietor, lang),
-    )}&am=${payAmt.toFixed(2)}&cu=INR&tn=${encodeURIComponent(resolveCompanyName(business?.name, lang))}`;
-    QRCode.toDataURL(uri, { width: 170, margin: 1 })
+    const uri = buildUpiQrUri({
+      upiId: upiSettings.upiId,
+      payeeName: upiSettings.accountHolderName || resolveOwnerName(business?.proprietor, lang),
+      amount: payAmt,
+      note: resolveCompanyName(business?.name, lang),
+    });
+    if (!uri) {
+      setUpiQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(uri, { width: 190, margin: 1, errorCorrectionLevel: 'M' })
       .then((u) => {
         if (active) setUpiQrDataUrl(u);
       })
@@ -219,13 +235,15 @@ export function POSView({
   const addProductToCart = (prod: Product, variant?: ProductVariant) => {
     const label = variant?.label || '';
     const price = variant ? variant.price : prod.sellingPrice;
+    let nextQty = 1;
     setCart((prev) => {
       const idx = prev.findIndex(
         (c) => c.productId === prod.id && (c.variantLabel || '') === label,
       );
       if (idx >= 0) {
         const copy = [...prev];
-        copy[idx] = { ...copy[idx], quantity: copy[idx].quantity + 1 };
+        nextQty = copy[idx].quantity + 1;
+        copy[idx] = { ...copy[idx], quantity: nextQty };
         return copy;
       }
       return [
@@ -238,12 +256,24 @@ export function POSView({
           barcode: prod.barcode,
           imageUrl: prod.imageUrl,
           quantity: 1,
+          fixedUnitPrice: price,
           unitPrice: price,
           discount: 0,
-          taxRate: prod.taxRate,
+          taxRate: 0,
         },
       ];
     });
+
+    const displayName = `${resolveProductName(prod, products, lang)}${
+      variant ? ` (${translateVariant(variant.label, lang)})` : ''
+    }`;
+    setAddedBanner({ label: displayName, qty: nextQty });
+    if (addedBannerTimerRef.current) {
+      window.clearTimeout(addedBannerTimerRef.current);
+    }
+    addedBannerTimerRef.current = window.setTimeout(() => {
+      setAddedBanner(null);
+    }, 3200);
   };
 
   const handleProductTileClick = (prod: Product) => {
@@ -255,27 +285,37 @@ export function POSView({
     }
   };
 
-  const handleBarcodeMatch = (code: string) => {
+  const handleBarcodeMatch = (code: string): { matched: boolean; label: string } => {
     const q = code.trim().toLowerCase();
     const found = products.find(
       (p) =>
         !p.isDeleted &&
-        ((p.barcode || '').toLowerCase() === q || p.productCode.toLowerCase() === q),
+        ((p.barcode || '').trim().toLowerCase() === q ||
+          p.productCode.trim().toLowerCase() === q),
     );
     if (found) {
-      addProductToCart(found);
+      const variants = parseVariantsSummary(found.variantsSummary);
+      const chosenVariant = variants.length > 0 ? variants[0] : undefined;
+      addProductToCart(found, chosenVariant);
+      const displayLabel = `${resolveProductName(found, products, lang)}${
+        chosenVariant ? ` (${translateVariant(chosenVariant.label, lang)})` : ''
+      }`;
       pushToast({
         type: 'success',
-        title: `${tr(lang, 'Scanned:', 'స్కాన్ చేయబడింది:')} ${resolveProductName(found, products, lang)}`,
+        title: `${tr(lang, 'Added to cart:', 'కార్ట్‌కు జోడించబడింది:')} ${displayLabel}`,
       });
-    } else {
-      setSearch(code);
-      pushToast({
-        type: 'info',
-        title: tr(lang, `No exact barcode match for "${code}"`, `"${code}" కోసం బార్‌కోడ్ కనుగొనబడలేదు`),
-        message: tr(lang, 'Filtered catalog by scanned text.', 'స్కాన్ చేసిన టెక్స్ట్ ద్వారా వెతికింది.'),
-      });
+      return { matched: true, label: displayLabel };
     }
+    setSearch(code);
+    pushToast({
+      type: 'info',
+      title: tr(lang, `No exact barcode match for "${code}"`, `"${code}" కోసం బార్‌కోడ్ కనుగొనబడలేదు`),
+      message: tr(lang, 'Filtered catalog by scanned text.', 'స్కాన్ చేసిన టెక్స్ట్ ద్వారా వెతికింది.'),
+    });
+    return {
+      matched: false,
+      label: tr(lang, `Not found: ${code}`, `కనుగొనబడలేదు: ${code}`),
+    };
   };
 
   const handleSelectCustomer = (custId: string) => {
@@ -294,6 +334,33 @@ export function POSView({
     }
   };
 
+  const handleQuickSaveCustomer = async () => {
+    if (!customerName.trim()) {
+      pushToast({
+        type: 'info',
+        title: tr(lang, 'Enter customer name first', 'ముందుగా కస్టమర్ పేరు నమోదు చేయండి'),
+      });
+      return;
+    }
+    setSavingNewCustomer(true);
+    try {
+      const saved = await upsertCustomer({
+        name: customerName.trim(),
+        mobile: customerMobile.trim(),
+        address: customerAddress.trim(),
+      });
+      setSelectedCustomerId(saved.id);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: tr(lang, 'Could not save customer', 'కస్టమర్ సేవ్ కాలేదు'),
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSavingNewCustomer(false);
+    }
+  };
+
   const handleSubmitBill = async () => {
     if (cart.length === 0) {
       pushToast({
@@ -305,19 +372,24 @@ export function POSView({
     }
     setSubmitting(true);
     try {
+      const effectivePaid =
+        paymentMethod === 'Unpaid'
+          ? 0
+          : Math.min(totals.grandTotal, Math.max(0, Number(amountPaid || 0)));
       const payload = {
         customerId: selectedCustomerId || undefined,
         customerName: customerName.trim() || tr(lang, 'Walk-in Customer', 'వాక్-ఇన్ కస్టమర్'),
         customerMobile: customerMobile.trim(),
         customerAddress: customerAddress.trim(),
         items: cart,
-        gstType,
+        gstType: 'NONE' as const,
         extraDiscount,
-        labourCharge: 0,
+        labourCharge: totals.labourCharge,
         labourRatePerPiece: 0,
-        autoCharge,
-        amountPaid: paymentMethod === 'Unpaid' ? 0 : amountPaid,
+        autoCharge: totals.autoCharge,
+        amountPaid: effectivePaid,
         paymentMethod,
+        paymentReference: paymentReference.trim() || undefined,
         notes,
       };
 
@@ -332,24 +404,14 @@ export function POSView({
         setCustomerMobile('');
         setCustomerAddress('');
         setExtraDiscount(0);
+        setIncludeLabour(false);
+        setLabourCharge(0);
+        setIncludeAuto(false);
         setAutoCharge(0);
+        setPaymentReference('');
         setPaidManuallyEdited(false);
         setNotes('');
-        if (businessSettings?.autoWhatsAppThankYou && created.customerMobile) {
-          const portalUrl = `${window.location.origin}/?invoice=${created.publicToken}${
-            lang === 'te' ? '&lang=te' : ''
-          }`;
-          const bizTitle = resolveCompanyName(business?.name, lang);
-          const msg =
-            lang === 'te'
-              ? `నమస్తే ${created.customerName}, ${bizTitle}‌ను ఎంచుకున్నందుకు ధన్యవాదాలు! మీ బిల్ నం: ${
-                  created.billNumber
-                } (మొత్తం ₹${created.grandTotal.toFixed(2)}) సిద్ధంగా ఉంది. ఇన్‌వాయిస్ చూడండి: ${portalUrl}`
-              : `Namaste ${created.customerName}, thank you for choosing ${bizTitle}! Your Bill ${created.billNumber} (Total ₹${created.grandTotal.toFixed(
-                  2,
-                )}) is ready. View invoice: ${portalUrl}`;
-          setWhatsAppPromptBill({ bill: created, message: msg });
-        }
+        setMobileStep('catalog');
         onBillCreated(created);
       }
     } catch (err) {
@@ -363,10 +425,21 @@ export function POSView({
     }
   };
 
+  const effectivePayingNow =
+    paymentMethod === 'Unpaid'
+      ? 0
+      : Math.min(totals.grandTotal, Math.max(0, Number(amountPaid || 0)));
+  const liveDueBalance = Math.max(0, Number((totals.grandTotal - effectivePayingNow).toFixed(2)));
+  const isLivePaidFull = totals.grandTotal > 0 && liveDueBalance <= 0.01;
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       {/* Left Catalog Column */}
-      <div className="lg:col-span-7 space-y-4">
+      <div
+        className={`lg:col-span-7 space-y-4 ${
+          mobileStep === 'cart' ? 'hidden lg:block' : 'block'
+        }`}
+      >
         <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs space-y-3">
           <div className="flex flex-wrap gap-2">
             <div className="relative flex-1 min-w-[200px]">
@@ -427,13 +500,20 @@ export function POSView({
           {activeProducts.map((prod) => {
             const lowStock = prod.stock <= (prod.lowStockThreshold ?? 10);
             const displayName = resolveProductName(prod, products, lang);
+            const qtyInCart = cart
+              .filter((c) => c.productId === prod.id)
+              .reduce((s, c) => s + c.quantity, 0);
             return (
               <motion.button
                 key={prod.id}
                 type="button"
                 whileTap={{ scale: 0.98 }}
                 onClick={() => handleProductTileClick(prod)}
-                className="text-left rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs hover:border-cyan-500/60 hover:shadow-md transition-all flex flex-col cursor-pointer"
+                className={`text-left rounded-2xl border bg-white dark:bg-slate-900 overflow-hidden shadow-xs hover:border-cyan-500/60 hover:shadow-md transition-all flex flex-col cursor-pointer ${
+                  qtyInCart > 0
+                    ? 'border-cyan-500 ring-1 ring-cyan-500/40'
+                    : 'border-[#EAE2D7] dark:border-slate-800'
+                }`}
               >
                 <div className="relative h-28 w-full bg-slate-100 dark:bg-slate-800">
                   <SafeImage
@@ -441,6 +521,11 @@ export function POSView({
                     alt={displayName}
                     className="w-full h-full object-cover"
                   />
+                  {qtyInCart > 0 && (
+                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold shadow-sm">
+                      +{qtyInCart} {tr(lang, 'in cart', 'కార్ట్‌లో')}
+                    </span>
+                  )}
                   <span
                     className={`absolute top-2 right-2 px-2 py-0.5 rounded-md text-[10px] font-bold ${
                       lowStock ? 'bg-rose-600 text-white' : 'bg-slate-900/75 text-white'
@@ -476,13 +561,34 @@ export function POSView({
       {/* Right Cart & Checkout Column */}
       <div
         ref={cartSectionRef}
-        className={`lg:col-span-5 rounded-2xl border bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4 sticky top-20 transition-all duration-300 ${
+        className={`lg:col-span-5 rounded-2xl border bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm space-y-4 lg:sticky lg:top-20 transition-all duration-300 ${
+          mobileStep === 'catalog' ? 'hidden lg:block' : 'block'
+        } ${
           highlightCart
             ? 'border-cyan-500 ring-2 ring-cyan-500/50 shadow-cyan-500/20'
             : 'border-[#EAE2D7] dark:border-slate-800'
         }`}
       >
-        <div className="flex items-center justify-between">
+        {/* Mobile Back to Products Header */}
+        <div className="flex lg:hidden items-center justify-between gap-2 pb-3 border-b border-[#EAE2D7] dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileStep('catalog');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F4EFE8] dark:bg-slate-800 text-[#0A2240] dark:text-white text-xs font-bold cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            {tr(lang, 'Select Products', 'వస్తువులు ఎంచుకోండి')}
+          </button>
+          <span className="text-xs font-extrabold font-mono-num text-amber-800 dark:text-amber-300">
+            {totalPieces} {tr(lang, 'items', 'వస్తువులు')} · {formatCurrency(totals.grandTotal)}
+          </span>
+        </div>
+
+        {/* Desktop Cart Header */}
+        <div className="hidden lg:flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShoppingBag className="w-4 h-4 text-[#1D4ED8] dark:text-cyan-400" />
             <h3 className="font-bold text-sm text-[#0A2240] dark:text-white font-display">
@@ -491,333 +597,467 @@ export function POSView({
                 : tr(lang, 'Current Bill Cart', 'ప్రస్తుత బిల్ కార్ట్')}
             </h3>
           </div>
-          {editingBill && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0A2240]/10 dark:bg-cyan-500/15 text-[#0A2240] dark:text-cyan-300 text-[11px] font-bold hover:bg-[#0A2240]/20 cursor-pointer"
+              title={tr(lang, 'Scan Product Barcode with Camera', 'కెమెరాతో వస్తువు బార్‌కోడ్ స్కాన్')}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              {tr(lang, 'Scan', 'స్కాన్')}
+            </button>
+            {editingBill && (
+              <button
+                type="button"
+                onClick={onCancelEdit}
+                className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+              >
+                {tr(lang, 'Cancel Edit', 'సవరణ రద్దు')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {editingBill && (
+          <div className="flex lg:hidden items-center justify-between px-3 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-xs">
+            <span className="font-bold text-[#0A2240] dark:text-blue-200">
+              {tr(lang, 'Editing Bill', 'బిల్ సవరణ')} {editingBill.billNumber}
+            </span>
             <button
               type="button"
               onClick={onCancelEdit}
-              className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+              className="font-bold text-rose-600 cursor-pointer"
             >
               {tr(lang, 'Cancel Edit', 'సవరణ రద్దు')}
             </button>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Customer Box */}
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2 border border-slate-200/70 dark:border-slate-700/70">
+        <div className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1">
-              <UserPlus className="w-3.5 h-3.5" />
+            <label className="text-xs font-bold text-[#0A2240] dark:text-slate-200">
               {tr(lang, 'Customer', 'కస్టమర్')}
             </label>
-            <select
-              value={selectedCustomerId}
-              onChange={(e) => handleSelectCustomer(e.target.value)}
-              className="text-xs px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 max-w-[180px]"
+            <button
+              type="button"
+              disabled={savingNewCustomer}
+              onClick={() => void handleQuickSaveCustomer()}
+              className="inline-flex items-center gap-1 text-xs font-bold text-amber-800 dark:text-amber-400 hover:underline cursor-pointer disabled:opacity-50"
             >
-              <option value="">{tr(lang, 'Walk-in / New Customer', 'కొత్త / వాక్-ఇన్ కస్టమర్')}</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} {c.mobile ? `(${c.mobile})` : ''}
-                </option>
-              ))}
-            </select>
+              <UserPlus className="w-3.5 h-3.5" />
+              {savingNewCustomer
+                ? tr(lang, 'Saving...', 'సేవ్ అవుతోంది...')
+                : tr(lang, 'Save New Customer', 'కొత్త కస్టమర్ సేవ్')}
+            </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input
-              type="text"
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              placeholder={tr(lang, 'Customer Name (Walk-in)', 'కస్టమర్ పేరు (వాక్-ఇన్)')}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-            />
-            <input
-              type="tel"
-              value={customerMobile}
-              onChange={(e) => setCustomerMobile(e.target.value)}
-              placeholder={tr(lang, 'Mobile Number', 'మొబైల్ నంబర్')}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-            />
-          </div>
+
+          <select
+            value={selectedCustomerId}
+            onChange={(e) => handleSelectCustomer(e.target.value)}
+            className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium"
+          >
+            <option value="">{tr(lang, 'Walk-in / Custom Customer', 'కొత్త / వాక్-ఇన్ కస్టమర్')}</option>
+            {customers.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} {c.mobile ? `(${c.mobile})` : ''}
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="text"
+            value={customerName}
+            onChange={(e) => setCustomerName(e.target.value)}
+            placeholder={tr(lang, 'Walk-in Customer', 'వాక్-ఇన్ కస్టమర్')}
+            className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
+          />
+
+          <input
+            type="tel"
+            inputMode="tel"
+            value={customerMobile}
+            onChange={(e) => setCustomerMobile(e.target.value)}
+            placeholder={tr(lang, 'WhatsApp / Mobile', 'వాట్సాప్ / మొబైల్')}
+            className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-mono-num"
+          />
+
+          {(() => {
+            const digits = customerMobile.replace(/[^\d]/g, '');
+            const last10 = digits.length >= 10 ? digits.slice(-10) : '';
+            if (!last10) return null;
+            const formatted = `+91 ${last10.slice(0, 5)} ${last10.slice(5)}`;
+            return (
+              <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                {tr(lang, `1-click WhatsApp ready for ${formatted}`, `${formatted} వాట్సాప్ సిద్ధం`)}
+              </p>
+            );
+          })()}
+
           <input
             type="text"
             value={customerAddress}
             onChange={(e) => setCustomerAddress(e.target.value)}
-            placeholder={tr(
-              lang,
-              'Delivery Address / Site Location (optional)',
-              'డెలివరీ చిరునామా / స్థలం (ఐచ్ఛికం)',
-            )}
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+            placeholder={tr(lang, 'Delivery Address / Site (Optional)', 'డెలివరీ చిరునామా / స్థలం (ఐచ్ఛికం)')}
+            className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
           />
         </div>
 
-        {/* Cart Lines */}
-        <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
+        {/* Cart Lines with Fixed Price / Reduce / Bill Rate */}
+        <div className="space-y-2.5 pt-2 border-t border-[#EAE2D7] dark:border-slate-800">
           {cart.length === 0 ? (
-            <p className="text-xs text-slate-500 text-center py-6">
-              {tr(
-                lang,
-                'Tap products on the left or scan a barcode to add items.',
-                'వస్తువులను జోడించడానికి ఎడమవైపు ఉన్న ఉత్పత్తులను తాకండి లేదా బార్‌కోడ్ స్కాన్ చేయండి.',
-              )}
-            </p>
-          ) : (
-            cart.map((item, idx) => (
-              <div
-                key={`${item.productId}-${item.variantLabel || idx}`}
-                className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-1.5"
+            <div className="text-center py-6 space-y-2">
+              <p className="text-xs text-slate-500">
+                {tr(
+                  lang,
+                  'No items selected yet. Choose products to start billing.',
+                  'ఇంకా వస్తువులు ఎంచుకోలేదు. బిల్లింగ్ ప్రారంభించడానికి వస్తువులను ఎంచుకోండి.',
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={() => setMobileStep('catalog')}
+                className="lg:hidden px-4 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-bold cursor-pointer"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                      {resolveProductName(
-                        {
-                          productId: item.productId,
-                          productCode: item.productCode,
-                          productName: item.productName,
-                        },
-                        products,
-                        lang,
-                      )}
-                    </p>
-                    {item.variantLabel && (
-                      <p className="text-[11px] text-cyan-600 dark:text-cyan-400">
-                        {translateVariant(item.variantLabel, lang)}
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCart((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCart((prev) =>
-                          prev
-                            .map((c, i) =>
-                              i === idx ? { ...c, quantity: Math.max(0, c.quantity - 1) } : c,
-                            )
-                            .filter((c) => c.quantity > 0),
-                        )
-                      }
-                      className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <Minus className="w-3 h-3" />
-                    </button>
-                    <input
-                      type="number"
-                      min={1}
-                      value={item.quantity}
-                      onChange={(e) => {
-                        const val = Math.max(1, Number(e.target.value || 1));
-                        setCart((prev) =>
-                          prev.map((c, i) => (i === idx ? { ...c, quantity: val } : c)),
-                        );
-                      }}
-                      className="w-12 text-center text-xs font-mono-num font-bold bg-transparent focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCart((prev) =>
-                          prev.map((c, i) => (i === idx ? { ...c, quantity: c.quantity + 1 } : c)),
-                        )
-                      }
-                      className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <span className="text-slate-400">₹</span>
-                    <input
-                      type="number"
-                      min={0}
-                      value={item.unitPrice}
-                      onChange={(e) => {
-                        const val = Math.max(0, Number(e.target.value || 0));
-                        setCart((prev) =>
-                          prev.map((c, i) => (i === idx ? { ...c, unitPrice: val } : c)),
-                        );
-                      }}
-                      className="w-16 px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num text-right"
-                    />
-                  </div>
-
-                  <span className="font-mono-num text-xs font-bold text-slate-900 dark:text-white">
-                    {formatCurrency(item.quantity * item.unitPrice - item.discount)}
-                  </span>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-
-        {/* GST, Discount & Auto / Transport */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              {tr(lang, 'GST Mode', 'జీఎస్‌టీ విధానం')}
-            </label>
-            <select
-              value={gstType}
-              onChange={(e) => setGstType(e.target.value as GstType)}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-            >
-              <option value="CGST_SGST">{tr(lang, 'CGST + SGST', 'సీజీఎస్టీ + ఎస్‌జీఎస్టీ')}</option>
-              <option value="IGST">{tr(lang, 'IGST (Interstate)', 'ఐజీఎస్టీ')}</option>
-              <option value="NONE">{tr(lang, 'No GST', 'జీఎస్‌టీ లేదు')}</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              {tr(lang, 'Extra Discount (₹)', 'అదనపు డిస్కౌంట్ (₹)')}
-            </label>
-            <input
-              type="number"
-              min={0}
-              value={extraDiscount}
-              onChange={(e) => setExtraDiscount(Math.max(0, Number(e.target.value || 0)))}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              {tr(lang, 'Auto / Transport (₹)', 'ఆటో / రవాణా (₹)')}
-            </label>
-            <input
-              type="number"
-              min={0}
-              value={autoCharge}
-              onChange={(e) => setAutoCharge(Math.max(0, Number(e.target.value || 0)))}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num"
-            />
-          </div>
-        </div>
-
-        {/* Totals Summary */}
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 p-3 space-y-1 text-xs">
-          <div className="flex justify-between text-slate-600 dark:text-slate-400">
-            <span>
-              {tr(lang, 'Subtotal', 'సబ్‌టోటల్')} ({totalPieces} {tr(lang, 'pcs', 'పీసులు')})
-            </span>
-            <span className="font-mono-num">{formatCurrency(totals.subtotal)}</span>
-          </div>
-          {totals.discountAmount > 0 && (
-            <div className="flex justify-between text-emerald-600">
-              <span>{tr(lang, 'Discount', 'డిస్కౌంట్')}</span>
-              <span className="font-mono-num">-{formatCurrency(totals.discountAmount)}</span>
+                {tr(lang, 'Browse Products', 'వస్తువులు చూడండి')}
+              </button>
             </div>
-          )}
-          {totals.totalTax > 0 && (
-            <div className="flex justify-between text-slate-600 dark:text-slate-400">
-              <span>
-                {tr(lang, 'GST', 'జీఎస్‌టీ')} (
-                {gstType === 'CGST_SGST'
-                  ? tr(lang, 'CGST + SGST', 'సీజీఎస్టీ + ఎస్‌జీఎస్టీ')
-                  : tr(lang, 'IGST', 'ఐజీఎస్టీ')}
-                )
-              </span>
-              <span className="font-mono-num">{formatCurrency(totals.totalTax)}</span>
-            </div>
-          )}
-          {autoCharge > 0 && (
-            <div className="flex justify-between text-slate-600 dark:text-slate-400">
-              <span>{tr(lang, 'Auto / Transport', 'ఆటో / రవాణా')}</span>
-              <span className="font-mono-num">{formatCurrency(autoCharge)}</span>
-            </div>
-          )}
-          <div className="flex justify-between text-base font-extrabold text-[#0A2240] dark:text-white pt-1.5 border-t border-slate-200 dark:border-slate-700">
-            <span>{tr(lang, 'Grand Total', 'మొత్తం బిల్')}</span>
-            <span className="font-mono-num">{formatCurrency(totals.grandTotal)}</span>
-          </div>
-        </div>
+          ) : (
+            cart.map((item, idx) => {
+              const matchedProd = products.find((p) => p.id === item.productId);
+              const thumbUrl = item.imageUrl || matchedProd?.imageUrl || '';
+              const fixedPrice = Number(
+                item.fixedUnitPrice ?? matchedProd?.sellingPrice ?? item.unitPrice,
+              );
+              const reducePerPc = Math.max(0, Number((fixedPrice - item.unitPrice).toFixed(2)));
+              const itemTitle = resolveProductName(
+                {
+                  productId: item.productId,
+                  productCode: item.productCode,
+                  productName: item.productName,
+                },
+                products,
+                lang,
+              );
 
-        {/* Payment Mode */}
-        <div className="space-y-2.5">
-          <div className="grid grid-cols-5 gap-1">
-            {(['Cash', 'UPI', 'Bank Transfer', 'Other', 'Unpaid'] as PaymentMethod[]).map(
-              (m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    setPaymentMethod(m);
-                    setPaidManuallyEdited(false);
-                  }}
-                  className={`py-1.5 px-1 rounded-lg text-[11px] font-semibold border cursor-pointer truncate ${
-                    paymentMethod === m
-                      ? 'bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 border-transparent'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
+              return (
+                <div
+                  key={`${item.productId}-${item.variantLabel || idx}`}
+                  className="p-3 rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900/70 space-y-2.5 shadow-2xs"
                 >
-                  {lang === 'te'
-                    ? m === 'Bank Transfer'
-                      ? 'బ్యాంక్'
-                      : translatePaymentMethod(m, 'te')
-                    : m === 'Bank Transfer'
-                    ? 'Bank'
-                    : m}
-                </button>
-              ),
-            )}
-          </div>
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <SafeImage
+                        src={thumbUrl}
+                        alt={itemTitle}
+                        className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-[#0A2240] dark:text-white truncate">
+                          {itemTitle}
+                          {item.variantLabel
+                            ? ` (${translateVariant(item.variantLabel, lang)})`
+                            : ''}
+                        </p>
+                        <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md bg-[#F4EFE8] dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 font-mono-num">
+                          {tr(lang, 'Fixed:', 'స్థిర ధర:')} {formatCurrency(fixedPrice)}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCart((prev) => prev.filter((_, i) => i !== idx))}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
 
-          {paymentMethod !== 'Unpaid' && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-slate-600 dark:text-slate-300">
-                  {tr(lang, 'Amount Received (₹)', 'అందిన మొత్తం (₹)')}
-                </span>
+                  {/* Fixed Price / Reduce / Bill Rate Grid */}
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <div>
+                      <label className="block text-slate-500 font-semibold mb-1">
+                        {tr(lang, 'Fixed Price (₹)', 'స్థిర ధర (₹)')}
+                      </label>
+                      <div className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 font-mono-num font-bold text-slate-600 dark:text-slate-300">
+                        {formatCurrency(fixedPrice)}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-slate-500 font-semibold mb-1">
+                        {tr(lang, 'Reduce (₹/pc)', 'తగ్గింపు (₹/పీస్)')}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={reducePerPc || ''}
+                        placeholder="0"
+                        onChange={(e) => {
+                          const red = Math.max(0, Number(e.target.value || 0));
+                          const nextRate = Math.max(0, Number((fixedPrice - red).toFixed(2)));
+                          setCart((prev) =>
+                            prev.map((c, i) => (i === idx ? { ...c, unitPrice: nextRate } : c)),
+                          );
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-500 font-semibold mb-1">
+                        {tr(lang, 'Bill Rate (₹)', 'బిల్ ధర (₹)')}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={item.unitPrice}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value || 0));
+                          setCart((prev) =>
+                            prev.map((c, i) => (i === idx ? { ...c, unitPrice: val } : c)),
+                          );
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num font-bold text-[#0A2240] dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Stepper & Line Total */}
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCart((prev) =>
+                            prev
+                              .map((c, i) =>
+                                i === idx ? { ...c, quantity: Math.max(0, c.quantity - 1) } : c,
+                              )
+                              .filter((c) => c.quantity > 0),
+                          )
+                        }
+                        className="px-2.5 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer rounded-l-xl"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        value={item.quantity}
+                        onChange={(e) => {
+                          const val = Math.max(1, Number(e.target.value || 1));
+                          setCart((prev) =>
+                            prev.map((c, i) => (i === idx ? { ...c, quantity: val } : c)),
+                          );
+                        }}
+                        className="w-14 text-center text-xs sm:text-sm font-mono-num font-bold bg-transparent focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCart((prev) =>
+                            prev.map((c, i) => (i === idx ? { ...c, quantity: c.quantity + 1 } : c)),
+                          )
+                        }
+                        className="px-2.5 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer rounded-r-xl"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <span className="font-mono-num text-sm sm:text-base font-extrabold text-[#0A2240] dark:text-white">
+                      {formatCurrency(item.quantity * item.unitPrice - item.discount)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Additional Charges (If Applicable) */}
+        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-[#FAF7F2] dark:bg-slate-800/40 p-3.5 space-y-2.5 text-xs">
+          <p className="font-bold text-[#0A2240] dark:text-slate-200">
+            {tr(lang, 'Additional Charges (If Applicable)', 'అదనపు ఛార్జీలు (అవసరమైతే)')}
+          </p>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeLabour}
+                  onChange={(e) => {
+                    setIncludeLabour(e.target.checked);
+                    if (!e.target.checked) setLabourCharge(0);
+                  }}
+                  className="w-4 h-4 rounded accent-[#0A2240]"
+                />
+                {tr(lang, 'Labour Charges', 'లేబర్ ఛార్జీలు')}
+              </label>
+              {includeLabour && (
                 <input
                   type="number"
                   min={0}
-                  max={totals.grandTotal}
-                  value={amountPaid}
-                  onChange={(e) => {
-                    setPaidManuallyEdited(true);
-                    setAmountPaid(Math.max(0, Number(e.target.value || 0)));
-                  }}
-                  className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num text-right font-bold"
+                  value={labourCharge || ''}
+                  placeholder="₹ 0"
+                  onChange={(e) => setLabourCharge(Math.max(0, Number(e.target.value || 0)))}
+                  className="w-28 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num text-right font-bold"
                 />
-              </div>
-              {totals.grandTotal > 0 && (
-                <div className="flex items-center justify-end gap-1.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaidManuallyEdited(true);
-                      setAmountPaid(totals.grandTotal);
-                    }}
-                    className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-semibold cursor-pointer"
-                  >
-                    {tr(lang, 'Full Paid', 'పూర్తిగా చెల్లింపు')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaidManuallyEdited(true);
-                      setAmountPaid(0);
-                    }}
-                    className="px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 font-semibold cursor-pointer"
-                  >
-                    {tr(lang, 'Full Due (₹0 Paid)', 'పూర్తి బాకీ (₹0)')}
-                  </button>
-                </div>
               )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeAuto}
+                  onChange={(e) => {
+                    setIncludeAuto(e.target.checked);
+                    if (!e.target.checked) setAutoCharge(0);
+                  }}
+                  className="w-4 h-4 rounded accent-[#0A2240]"
+                />
+                {tr(lang, 'Auto Charges', 'ఆటో / రవాణా ఛార్జీలు')}
+              </label>
+              {includeAuto && (
+                <input
+                  type="number"
+                  min={0}
+                  value={autoCharge || ''}
+                  placeholder="₹ 0"
+                  onChange={(e) => setAutoCharge(Math.max(0, Number(e.target.value || 0)))}
+                  className="w-28 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num text-right font-bold"
+                />
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#EAE2D7]/70 dark:border-slate-700/60">
+              <label className="font-semibold text-slate-600 dark:text-slate-400">
+                {tr(lang, 'Extra Discount (₹)', 'అదనపు డిస్కౌంట్ (₹)')}
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={extraDiscount || ''}
+                placeholder="0"
+                onChange={(e) => setExtraDiscount(Math.max(0, Number(e.target.value || 0)))}
+                className="w-28 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num text-right"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Payment Method & Amount Paid */}
+        <div className="space-y-2.5">
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1.5">
+              {tr(lang, 'Payment Method', 'చెల్లింపు విధానం')}
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {(
+                [
+                  { id: 'Cash' as PaymentMethod, label: translatePaymentMethod('Cash', lang) },
+                  { id: 'UPI' as PaymentMethod, label: 'UPI / PhonePe' },
+                  { id: 'Bank Transfer' as PaymentMethod, label: translatePaymentMethod('Bank Transfer', lang) },
+                  { id: 'Unpaid' as PaymentMethod, label: tr(lang, 'Due / Credit', 'బాకీ') },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setPaymentMethod(m.id);
+                    setPaidManuallyEdited(false);
+                  }}
+                  className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                    paymentMethod === m.id
+                      ? 'bg-[#0A2240] text-white border-[#0A2240] dark:bg-cyan-500 dark:text-slate-950 dark:border-cyan-500 shadow-xs'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-[#EAE2D7] dark:border-slate-700 hover:bg-[#FAF8F5]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                {tr(lang, 'Amount Paid Now (₹)', 'ఇప్పుడు చెల్లించిన మొత్తం (₹)')}
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={totals.grandTotal}
+                disabled={paymentMethod === 'Unpaid'}
+                value={paymentMethod === 'Unpaid' ? 0 : amountPaid}
+                onChange={(e) => {
+                  setPaidManuallyEdited(true);
+                  setAmountPaid(Math.max(0, Number(e.target.value || 0)));
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-mono-num font-bold disabled:opacity-50"
+              />
+            </div>
+
+            {totals.grandTotal > 0 && paymentMethod !== 'Unpaid' && (
+              <div className="flex flex-wrap items-center justify-end gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaidManuallyEdited(true);
+                    setAmountPaid(totals.grandTotal);
+                  }}
+                  className="px-2.5 py-2 rounded-xl bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-bold cursor-pointer"
+                >
+                  {tr(lang, 'Full Paid', 'పూర్తి')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaidManuallyEdited(true);
+                    setAmountPaid(Math.round(totals.grandTotal / 2));
+                  }}
+                  className="px-2.5 py-2 rounded-xl bg-blue-100 dark:bg-cyan-950/50 text-[#0A2240] dark:text-cyan-300 font-bold cursor-pointer"
+                >
+                  50%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaidManuallyEdited(true);
+                    setAmountPaid(0);
+                  }}
+                  className="px-2.5 py-2 rounded-xl bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-bold cursor-pointer"
+                >
+                  {tr(lang, '₹0 Due', '₹0 బాకీ')}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {(paymentMethod === 'UPI' || paymentMethod === 'Bank Transfer') && (
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                {tr(
+                  lang,
+                  'UPI / PhonePe / Bank Transaction Reference',
+                  'UPI / PhonePe / బ్యాంక్ రిఫరెన్స్ నంబర్',
+                )}
+              </label>
+              <input
+                type="text"
+                value={paymentReference}
+                onChange={(e) => setPaymentReference(e.target.value)}
+                placeholder={tr(lang, 'UTR / PhonePe Ref (Optional)', 'UTR / PhonePe రిఫరెన్స్ (ఐచ్ఛికం)')}
+                className="w-full px-3 py-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+              />
             </div>
           )}
 
-          {(paymentMethod === 'Unpaid' || (totals.grandTotal > 0 && amountPaid < totals.grandTotal)) && (
+          {liveDueBalance > 0.01 && (
             <div className="p-2.5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 text-[11px] space-y-2">
               {upiSettings?.upiId?.trim() ? (
                 <p className="text-amber-900 dark:text-amber-300 font-medium flex items-center gap-1.5">
@@ -877,10 +1117,66 @@ export function POSView({
                   <QrCode className="w-3.5 h-3.5 text-cyan-500" />
                   {tr(lang, 'Dynamic UPI QR', 'డైనమిక్ యూపీఐ క్యూఆర్')}
                 </p>
-                <p className="text-slate-500 font-mono">{upiSettings?.upiId}</p>
+                <p className="text-slate-500">
+                  {tr(lang, 'Scan with PhonePe / GPay / Any UPI', 'PhonePe / GPay / ఏదైనా UPI తో స్కాన్ చేయండి')}
+                </p>
               </div>
             </div>
           )}
+
+          {/* Live Summary Card */}
+          <div className="rounded-2xl bg-[#FAF7F2] dark:bg-slate-800/70 border border-[#EAE2D7] dark:border-slate-700 p-3.5 space-y-1.5 text-xs">
+            <div className="flex justify-between text-slate-600 dark:text-slate-400">
+              <span>
+                {tr(lang, 'Subtotal', 'సబ్‌టోటల్')} ({totalPieces} {tr(lang, 'pcs', 'పీసులు')})
+              </span>
+              <span className="font-mono-num font-semibold">{formatCurrency(totals.subtotal)}</span>
+            </div>
+            {totals.discountAmount > 0 && (
+              <div className="flex justify-between text-emerald-600">
+                <span>{tr(lang, 'Discount', 'డిస్కౌంట్')}</span>
+                <span className="font-mono-num">-{formatCurrency(totals.discountAmount)}</span>
+              </div>
+            )}
+            {totals.labourCharge > 0 && (
+              <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                <span>{tr(lang, 'Labour Charges', 'లేబర్ ఛార్జీలు')}</span>
+                <span className="font-mono-num">{formatCurrency(totals.labourCharge)}</span>
+              </div>
+            )}
+            {totals.autoCharge > 0 && (
+              <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                <span>{tr(lang, 'Auto Charges', 'ఆటో ఛార్జీలు')}</span>
+                <span className="font-mono-num">{formatCurrency(totals.autoCharge)}</span>
+              </div>
+            )}
+            <div className="flex justify-between text-base font-extrabold text-[#0A2240] dark:text-white pt-1.5 border-t border-[#EAE2D7] dark:border-slate-700">
+              <span>{tr(lang, 'Grand Total', 'మొత్తం బిల్')}</span>
+              <span className="font-mono-num">{formatCurrency(totals.grandTotal)}</span>
+            </div>
+            {totals.grandTotal > 0 && (
+              <>
+                <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-semibold">
+                  <span>{tr(lang, 'Paying Now', 'ఇప్పుడు చెల్లించేది')}</span>
+                  <span className="font-mono-num">{formatCurrency(effectivePayingNow)}</span>
+                </div>
+                {isLivePaidFull ? (
+                  <div className="flex justify-between items-center text-emerald-700 dark:text-emerald-400 font-extrabold pt-0.5">
+                    <span>{tr(lang, 'Status:', 'స్థితి:')}</span>
+                    <span className="inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {tr(lang, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది')}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex justify-between items-center text-amber-800 dark:text-amber-300 font-extrabold pt-0.5">
+                    <span>{tr(lang, 'Due Balance (Shows QR):', 'బాకీ (QR చూపిస్తుంది):')}</span>
+                    <span className="font-mono-num">{formatCurrency(liveDueBalance)}</span>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
 
           <input
             type="text"
@@ -891,7 +1187,7 @@ export function POSView({
               'Delivery note / vehicle number (optional)',
               'డెలివరీ గమనిక / వాహనం నంబర్ (ఐచ్ఛికం)',
             )}
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+            className="w-full px-3 py-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
           />
 
           <motion.button
@@ -902,18 +1198,36 @@ export function POSView({
             className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#0A2240] to-[#1D4ED8] dark:from-cyan-500 dark:to-blue-500 text-white dark:text-slate-950 font-bold text-sm shadow-lg hover:opacity-95 disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
           >
             {submitting ? (
-              <span>{tr(lang, 'Processing Invoice...', 'ఇన్‌వాయిస్ తయారవుతోంది...')}</span>
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>
+                  {tr(lang, 'Confirming with Cloud Server...', 'క్లౌడ్ సర్వర్‌లో సేవ్ అవుతోంది...')}
+                </span>
+              </>
             ) : (
               <>
                 {editingBill ? <CheckCircle2 className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
                 <span>
                   {editingBill
                     ? `${tr(lang, 'Update Bill', 'బిల్ నవీకరించండి')} (${formatCurrency(totals.grandTotal)})`
-                    : `${tr(lang, 'Generate Invoice', 'ఇన్‌వాయిస్ రూపొందించండి')} (${formatCurrency(totals.grandTotal)})`}
+                    : `${tr(lang, 'Save & Generate Bill', 'బిల్ సేవ్ & రూపొందించండి')} (${formatCurrency(totals.grandTotal)})`}
                 </span>
               </>
             )}
           </motion.button>
+
+          {!editingBill && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.98 }}
+              disabled={submitting || cart.length === 0}
+              onClick={() => void handleSubmitBill()}
+              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>{tr(lang, 'Share via WhatsApp', 'వాట్సాప్ ద్వారా పంపండి')}</span>
+            </motion.button>
+          )}
         </div>
       </div>
 
@@ -962,82 +1276,56 @@ export function POSView({
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onScan={handleBarcodeMatch}
+        continuous
+        title={tr(lang, 'POS Camera Barcode Scanner', 'POS కెమెరా బార్‌కోడ్ స్కానర్')}
       />
 
-      {whatsAppPromptBill && (
-        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/60 p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h4 className="font-bold text-sm text-[#0A2240] dark:text-white font-display">
-                {tr(lang, 'Auto-Send WhatsApp Thank You', 'వాట్సాప్ ధన్యవాద సందేశం పంపండి')} (
-                {whatsAppPromptBill.bill.billNumber})
-              </h4>
-              <button
-                type="button"
-                onClick={() => setWhatsAppPromptBill(null)}
-                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-slate-500">
-              {tr(lang, 'Recipient:', 'గ్రహీత:')}{' '}
-              <span className="font-semibold">{whatsAppPromptBill.bill.customerMobile}</span>
-            </p>
-            <textarea
-              rows={4}
-              value={whatsAppPromptBill.message}
-              onChange={(e) =>
-                setWhatsAppPromptBill({ ...whatsAppPromptBill, message: e.target.value })
-              }
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setWhatsAppPromptBill(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-              >
-                {tr(lang, 'Skip', 'దాటవేయి')}
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const res = await sendBillMessage(
-                      'whatsapp',
-                      whatsAppPromptBill.bill.customerMobile || '',
-                      whatsAppPromptBill.bill,
-                      whatsAppPromptBill.message,
-                    );
-                    if (res.shareUrl) window.location.assign(res.shareUrl);
-                    setWhatsAppPromptBill(null);
-                  } catch (err) {
-                    pushToast({
-                      type: 'error',
-                      title: tr(lang, 'WhatsApp Error', 'వాట్సాప్ లోపం'),
-                      message: err instanceof Error ? err.message : String(err),
-                    });
-                  }
-                }}
-                className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer"
-              >
-                {tr(lang, 'Send via WhatsApp', 'వాట్సాప్‌లో పంపండి')}
-              </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-      {/* Floating Bottom "View Bill" Notification Bar when items are in Cart */}
+      {/* Top-Right Quick "Added to Cart -> View Cart" Toast */}
       <AnimatePresence>
-        {cart.length > 0 && !whatsAppPromptBill && (
+        {addedBanner && (
+          <motion.div
+            initial={{ y: -24, opacity: 0, scale: 0.96 }}
+            animate={{ y: 0, opacity: 1, scale: 1 }}
+            exit={{ y: -24, opacity: 0, scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+            className="fixed top-16 right-4 z-40 max-w-xs w-[calc(100%-2rem)] no-print"
+          >
+            <div className="rounded-xl bg-emerald-600 text-white shadow-xl border border-emerald-400/50 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-100">
+                  ✓ {tr(lang, 'Added to Cart', 'కార్ట్‌కు జోడించబడింది')}
+                </p>
+                <p className="text-xs font-bold truncate">
+                  {addedBanner.label} ({addedBanner.qty})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddedBanner(null);
+                  setMobileStep('cart');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  setHighlightCart(true);
+                  window.setTimeout(() => setHighlightCart(false), 1500);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-white text-emerald-700 text-[11px] font-extrabold shrink-0 hover:bg-emerald-50 cursor-pointer"
+              >
+                {tr(lang, 'View Cart →', 'కార్ట్ చూడండి →')}
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Mobile-only Floating Bottom "View Bill" Bar when on Catalog step */}
+      <AnimatePresence>
+        {cart.length > 0 && mobileStep === 'catalog' && (
           <motion.div
             initial={{ y: 80, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 80, opacity: 0 }}
             transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-            className="fixed bottom-[4.6rem] lg:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md no-print"
+            className="lg:hidden fixed bottom-[4.6rem] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md no-print"
           >
             <div className="rounded-2xl bg-[#0A2240]/95 dark:bg-slate-800/95 backdrop-blur-md text-white border border-cyan-400/40 shadow-2xl px-4 py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
@@ -1060,14 +1348,15 @@ export function POSView({
               <button
                 type="button"
                 onClick={() => {
-                  cartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  setMobileStep('cart');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
                   setHighlightCart(true);
-                  window.setTimeout(() => setHighlightCart(false), 1500);
+                  window.setTimeout(() => setHighlightCart(false), 1200);
                 }}
                 className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-400 text-slate-950 text-xs font-extrabold shadow-md hover:opacity-95 flex items-center gap-1.5 shrink-0 cursor-pointer"
               >
                 <span>{tr(lang, 'View Bill', 'బిల్ చూడండి')}</span>
-                <ArrowDown className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
           </motion.div>

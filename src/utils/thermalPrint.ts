@@ -37,7 +37,6 @@ export function buildEscPosPayload(
 
   if (ownerName) lines.push(`${tr(lang, 'Prop:', 'ప్రొప్రైటర్:')} ${ownerName}`);
   if (business?.phone) lines.push(`${tr(lang, 'Ph:', 'ఫోన్:')} ${business.phone}`);
-  if (business?.gstin) lines.push(`${tr(lang, 'GSTIN:', 'జీఎస్‌టీఐఎన్:')} ${business.gstin}`);
   lines.push(divider);
   lines.push('\x1B\x61\x00'); // Left align
   lines.push(`${tr(lang, 'Bill:', 'బిల్ నం:')} ${bill.billNumber}`);
@@ -77,7 +76,6 @@ export function buildEscPosPayload(
   if (bill.discountAmount > 0) {
     addRow(tr(lang, 'Discount', 'డిస్కౌంట్'), `-${bill.discountAmount.toFixed(2)}`);
   }
-  if (bill.totalTax > 0) addRow(tr(lang, 'GST Tax', 'జీఎస్‌టీ'), bill.totalTax.toFixed(2));
   if ((bill.autoCharge || 0) > 0) {
     addRow(tr(lang, 'Transport', 'రవాణా ఛార్జ్'), (bill.autoCharge || 0).toFixed(2));
   }
@@ -96,6 +94,9 @@ export function buildEscPosPayload(
 
   lines.push(divider);
   lines.push('\x1B\x61\x01');
+  if (bill.verificationBarcode) {
+    lines.push(`VERIFY: ${bill.verificationBarcode}`);
+  }
   lines.push(resolveFooterMessage(settings?.footerMessage, lang));
   lines.push('\n\n\n');
   lines.push('\x1D\x56\x41\x10'); // Cut paper

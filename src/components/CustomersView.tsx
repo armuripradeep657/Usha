@@ -94,16 +94,29 @@ export function CustomersView({ onOpenBill }: { onOpenBill: (bill: Bill) => void
         : `Namaste ${cust.name}, friendly payment reminder from ${bizName}. Outstanding balance: Rs.${cust.outstandingBalance.toFixed(
             2,
           )}. Thank you!`;
-    try {
-      const res = await sendBillMessage('whatsapp', cust.mobile, targetBill, msg);
-      if (res.shareUrl) window.location.assign(res.shareUrl);
-    } catch (err) {
+    const digits = cust.mobile.replace(/[^\d]/g, '');
+    const normalizedDigits = digits.length === 10 ? `91${digits}` : digits;
+    const directUrl = `https://api.whatsapp.com/send?phone=${normalizedDigits}&text=${encodeURIComponent(msg)}`;
+    const anchor = document.createElement('a');
+    anchor.href = directUrl;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+
+    pushToast({
+      type: 'success',
+      title: tr(lang, 'WhatsApp reminder opened', 'వాట్సాప్ రిమైండర్ తెరవబడింది'),
+    });
+
+    void sendBillMessage('whatsapp', cust.mobile, targetBill, msg).catch((err) => {
       pushToast({
         type: 'error',
-        title: tr(lang, 'Reminder failed', 'రిమైండర్ పంపడం విఫలమైంది'),
+        title: tr(lang, 'Reminder log failed', 'రిమైండర్ లాగ్ విఫలమైంది'),
         message: err instanceof Error ? err.message : String(err),
       });
-    }
+    });
   };
 
   return (

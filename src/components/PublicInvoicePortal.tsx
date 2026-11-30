@@ -1,21 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import QRCode from 'qrcode';
 import {
   AlertCircle,
   Check,
   CheckCircle2,
-  Copy,
   Download,
   ExternalLink,
   FileDown,
+  Image as ImageIcon,
+  Loader2,
+  Phone,
   Printer,
   QrCode,
+  RefreshCw,
+  Share2,
   Smartphone,
 } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { db } from '../firebase';
 import { APP_LOGO_URL } from '../constants/catalogSeed';
-import type { PublicInvoice } from '../types';
+import type { Bill, BillItem, Business, PublicInvoice, UpiSetting } from '../types';
 import { formatCurrency, formatDateTime } from '../utils/format';
 import {
   type AppLang,
@@ -27,7 +32,11 @@ import {
   translateStatus,
   translateVariant,
 } from '../utils/i18n';
+import { generateBillShareImage, generateInvoicePdf } from '../utils/pdf';
+import { buildCustomerInvoiceUrl } from '../utils/publicUrl';
+import { buildUpiPaymentLinks } from '../utils/upi';
 import { AnimatedLogoWatermark } from './AnimatedLogoWatermark';
+import { BarcodeGraphic } from './BarcodeGraphic';
 import { SafeImage } from './SafeImage';
 
 interface PublicLine {
@@ -39,13 +48,123 @@ interface PublicLine {
   total: number;
 }
 
+type RestLoadResult =
+  | { status: 'ok'; invoice: PublicInvoice }
+  | { status: 'not_found' }
+  | { status: 'revoked' }
+  | { status: 'error'; message: string };
+
+function decodeFirestoreRestValue(val: Record<string, unknown> | undefined): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return String(val.stringValue ?? '');
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('timestampValue' in val) return String(val.timestampValue ?? '');
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    const arr = (val.arrayValue as { values?: Array<Record<string, unknown>> })?.values || [];
+    return arr.map((item) => decodeFirestoreRestValue(item));
+  }
+  if ('mapValue' in val) {
+    const fields =
+      (val.mapValue as { fields?: Record<string, Record<string, unknown>> })?.fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchPublicInvoiceViaRest(token: string): Promise<RestLoadResult> {
+  // 1. Try our same-origin Express API proxy first
+  try {
+    const apiResp = await fetch(`/api/public-invoice/${encodeURIComponent(token)}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    const contentType = (apiResp.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const payload = (await apiResp.json()) as {
+        ok?: boolean;
+        notFound?: boolean;
+        revoked?: boolean;
+        invoice?: PublicInvoice;
+        error?: string;
+      };
+      if (apiResp.ok && payload.ok && payload.invoice) {
+        return { status: 'ok', invoice: payload.invoice };
+      }
+      if (apiResp.status === 404 || payload.notFound) {
+        return { status: 'not_found' };
+      }
+      if (apiResp.status === 410 || payload.revoked) {
+        return { status: 'revoked' };
+      }
+    }
+  } catch {
+    // Fall through to direct Firestore REST API
+  }
+
+  // 2. Direct Firestore REST API fallback (works even if backend proxy is unavailable / static host)
+  try {
+    const projectId = firebaseConfig.projectId || 'resounding-hall-tbvhw';
+    const databaseId =
+      firebaseConfig.firestoreDatabaseId || 'ai-studio-bdf559cf-3388-4d17-81a4-690adff8216d';
+    const fsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId,
+    )}/databases/${encodeURIComponent(
+      databaseId,
+    )}/documents/publicInvoices/${encodeURIComponent(token)}`;
+
+    const fsResp = await fetch(fsUrl, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+
+    if (fsResp.status === 404) {
+      return { status: 'not_found' };
+    }
+    if (!fsResp.ok) {
+      return { status: 'error', message: `Server returned HTTP ${fsResp.status}` };
+    }
+
+    const rawDoc = (await fsResp.json()) as {
+      fields?: Record<string, Record<string, unknown>>;
+    };
+    const decoded: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(rawDoc.fields || {})) {
+      decoded[key] = decodeFirestoreRestValue(val);
+    }
+    const invoice = decoded as unknown as PublicInvoice;
+    if (invoice.revoked) {
+      return { status: 'revoked' };
+    }
+    if (!invoice.invoiceNumber && !invoice.billId) {
+      return { status: 'not_found' };
+    }
+    return { status: 'ok', invoice };
+  } catch (err) {
+    return {
+      status: 'error',
+      message: err instanceof Error ? err.message : 'Unable to connect to invoice server.',
+    };
+  }
+}
+
 export function PublicInvoicePortal({ token }: { token: string }) {
   const [invoice, setInvoice] = useState<PublicInvoice | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [upiQrUrl, setUpiQrUrl] = useState<string>('');
-  const [copiedField, setCopiedField] = useState<'upi' | 'amount' | null>(null);
-  const [lang, setLang] = useState<AppLang>(() => {
+  const [copiedField, setCopiedField] = useState<'upi' | 'mobile' | 'amount' | 'link' | null>(null);
+  const [sharingImage, setSharingImage] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [lang] = useState<AppLang>(() => {
     if (typeof window !== 'undefined') {
       const param = new URLSearchParams(window.location.search).get('lang');
       if (param === 'te' || param === 'en') return param;
@@ -55,14 +174,54 @@ export function PublicInvoicePortal({ token }: { token: string }) {
     return 'en';
   });
 
-  // Real-time subscription: updates automatically when the owner marks payment received!
+  const hasLoadedRef = useRef(false);
+  const isPaidRef = useRef(false);
+
+  const applyInvoiceData = useCallback((data: PublicInvoice) => {
+    hasLoadedRef.current = true;
+    const due = Math.max(0, Number(data.pendingBalance ?? 0));
+    isPaidRef.current =
+      data.paymentStatus === 'paid' ||
+      (data.paymentStatus !== 'cancelled' &&
+        data.paymentStatus !== 'refunded' &&
+        due <= 0.01);
+    setInvoice(data);
+    setError(null);
+    setLoading(false);
+  }, []);
+
+  // Dual loader: immediate REST fetch (Express API + Firestore REST fallback) + real-time onSnapshot
   useEffect(() => {
+    let active = true;
+    let pollTimer: number | null = null;
+    hasLoadedRef.current = false;
     setLoading(true);
     setError(null);
-    const unsub = onSnapshot(
-      doc(db, 'publicInvoices', token),
-      async (snap) => {
-        if (!snap.exists()) {
+
+    const startFallbackPoll = () => {
+      if (pollTimer !== null) return;
+      pollTimer = window.setInterval(() => {
+        if (!active || isPaidRef.current) return;
+        void fetchPublicInvoiceViaRest(token).then((res) => {
+          if (!active) return;
+          if (res.status === 'ok') {
+            applyInvoiceData(res.invoice);
+          }
+        });
+      }, 5000);
+    };
+
+    // Keep lightweight 5s REST sync active while bill is DUE so mobile WebViews / WhatsApp browsers
+    // also flip automatically to PAID the moment owner marks payment received.
+    startFallbackPoll();
+
+    const loadViaRest = async () => {
+      const res = await fetchPublicInvoiceViaRest(token);
+      if (!active) return;
+      if (res.status === 'ok') {
+        applyInvoiceData(res.invoice);
+      } else if (res.status === 'not_found') {
+        if (!hasLoadedRef.current) {
           setInvoice(null);
           setError(
             lang === 'te'
@@ -70,51 +229,136 @@ export function PublicInvoicePortal({ token }: { token: string }) {
               : 'Invoice link not found or has expired.',
           );
           setLoading(false);
-          return;
         }
-        const data = snap.data() as PublicInvoice;
-        if (data.revoked) {
-          setInvoice(null);
-          setError(
-            lang === 'te'
-              ? 'ఈ ఇన్‌వాయిస్ లింక్‌ను వ్యాపారి రద్దు చేశారు.'
-              : 'This invoice share link was revoked by the merchant.',
-          );
-          setLoading(false);
-          return;
-        }
-
-        setInvoice(data);
-        setError(null);
-        setLoading(false);
-
-        const due = Number(data.pendingBalance ?? 0);
-        if (data.upiId && due > 0) {
-          const upiUri = `upi://pay?pa=${encodeURIComponent(data.upiId)}&pn=${encodeURIComponent(
-            data.upiName || data.businessName,
-          )}&am=${due.toFixed(2)}&cu=INR&tn=${encodeURIComponent(data.invoiceNumber)}`;
-          try {
-            const qr = await QRCode.toDataURL(upiUri, { width: 260, margin: 1 });
-            setUpiQrUrl(qr);
-          } catch {
-            setUpiQrUrl('');
-          }
-        } else {
-          setUpiQrUrl('');
-        }
-      },
-      (err) => {
+      } else if (res.status === 'revoked') {
+        setInvoice(null);
         setError(
-          err instanceof Error
-            ? err.message
-            : tr(lang, 'Unable to load invoice.', 'ఇన్‌వాయిస్ లోడ్ కాలేదు.'),
+          lang === 'te'
+            ? 'ఈ ఇన్‌వాయిస్ లింక్‌ను వ్యాపారి రద్దు చేశారు.'
+            : 'This invoice share link was revoked by the merchant.',
         );
         setLoading(false);
-      },
-    );
+      } else if (!hasLoadedRef.current) {
+        // Keep waiting briefly for onSnapshot; if both fail, error will surface
+        setError(
+          lang === 'te'
+            ? 'ఇన్‌వాయిస్ సర్వర్‌కు కనెక్ట్ కాలేదు. దయచేసి మళ్ళీ ప్రయత్నించండి.'
+            : 'Could not reach the invoice server. Please check your internet and tap Retry.',
+        );
+        setLoading(false);
+      }
+    };
 
-    return () => unsub();
-  }, [lang, token]);
+    void loadViaRest();
+
+    let unsub: (() => void) | null = null;
+    try {
+      unsub = onSnapshot(
+        doc(db, 'publicInvoices', token),
+        (snap) => {
+          if (!active) return;
+          if (!snap.exists()) {
+            if (!hasLoadedRef.current) {
+              setInvoice(null);
+              setError(
+                lang === 'te'
+                  ? 'ఇన్‌వాయిస్ లింక్ కనుగొనబడలేదు లేదా గడువు ముగిసింది.'
+                  : 'Invoice link not found or has expired.',
+              );
+              setLoading(false);
+            }
+            return;
+          }
+          const data = snap.data() as PublicInvoice;
+          if (data.revoked) {
+            setInvoice(null);
+            setError(
+              lang === 'te'
+                ? 'ఈ ఇన్‌వాయిస్ లింక్‌ను వ్యాపారి రద్దు చేశారు.'
+                : 'This invoice share link was revoked by the merchant.',
+            );
+            setLoading(false);
+            return;
+          }
+          applyInvoiceData(data);
+        },
+        () => {
+          if (!active) return;
+          // Never clobber an already-loaded invoice when Firestore real-time stream drops!
+          startFallbackPoll();
+          if (!hasLoadedRef.current) {
+            void loadViaRest();
+          }
+        },
+      );
+    } catch {
+      startFallbackPoll();
+    }
+
+    return () => {
+      active = false;
+      if (unsub) unsub();
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+    };
+  }, [applyInvoiceData, lang, retryNonce, token]);
+
+  const dueAmount = Math.max(0, Number(invoice?.pendingBalance ?? 0));
+  const isPaid = Boolean(
+    invoice &&
+      (invoice.paymentStatus === 'paid' ||
+        (invoice.paymentStatus !== 'cancelled' &&
+          invoice.paymentStatus !== 'refunded' &&
+          dueAmount <= 0.01)),
+  );
+  const isDue = Boolean(
+    invoice &&
+      !isPaid &&
+      dueAmount > 0.01 &&
+      invoice.paymentStatus !== 'cancelled' &&
+      invoice.paymentStatus !== 'refunded',
+  );
+
+  const upiLinks = useMemo(() => {
+    if (!invoice || !isDue || !invoice.upiId) {
+      return buildUpiPaymentLinks({ upiId: '' });
+    }
+    return buildUpiPaymentLinks({
+      upiId: invoice.upiId,
+      amount: dueAmount,
+      note: `Bill ${invoice.invoiceNumber}`,
+    });
+  }, [dueAmount, invoice, isDue]);
+
+  // Display owner's uploaded QR scanner if configured, else generated UPI QR strictly while DUE
+  useEffect(() => {
+    let active = true;
+    if (!isDue) {
+      setUpiQrUrl('');
+      return;
+    }
+    if (invoice?.upiQrImage) {
+      setUpiQrUrl(invoice.upiQrImage);
+      return;
+    }
+    if (!upiLinks.qrUri) {
+      setUpiQrUrl('');
+      return;
+    }
+    QRCode.toDataURL(upiLinks.qrUri, {
+      width: 280,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+    })
+      .then((qr) => {
+        if (active) setUpiQrUrl(qr);
+      })
+      .catch(() => {
+        if (active) setUpiQrUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [invoice?.upiQrImage, isDue, upiLinks.qrUri]);
 
   const logoSrc = APP_LOGO_URL;
 
@@ -133,7 +377,7 @@ export function PublicInvoicePortal({ token }: { token: string }) {
   if (error || !invoice) {
     return (
       <div className="min-h-screen bg-[#FAF8F5] dark:bg-slate-950 flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center space-y-3 shadow-lg">
+        <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center space-y-4 shadow-lg">
           <AlertCircle className="w-10 h-10 text-rose-500 mx-auto" />
           <h1 className="text-lg font-bold text-slate-900 dark:text-white font-display">
             {tr(lang, 'Invoice Unavailable', 'ఇన్‌వాయిస్ అందుబాటులో లేదు')}
@@ -141,6 +385,14 @@ export function PublicInvoicePortal({ token }: { token: string }) {
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {error || tr(lang, 'Invalid invoice link.', 'చెల్లని ఇన్‌వాయిస్ లింక్.')}
           </p>
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0A2240] text-white text-xs font-bold hover:bg-[#1D4ED8] cursor-pointer shadow-sm"
+          >
+            <RefreshCw className="w-4 h-4" />
+            {tr(lang, 'Retry Loading Invoice', 'మళ్ళీ లోడ్ చేయండి')}
+          </button>
         </div>
       </div>
     );
@@ -156,22 +408,7 @@ export function PublicInvoicePortal({ token }: { token: string }) {
   }
 
   const bizTitle = resolveCompanyName(invoice.businessName, lang);
-  const dueAmount = Number(invoice.pendingBalance ?? 0);
-  const isPaid = dueAmount <= 0.01 && invoice.paymentStatus === 'paid';
-  const cleanUpiId = (invoice.upiId || '').trim();
-  const upiQuery =
-    cleanUpiId && dueAmount > 0
-      ? `pa=${encodeURIComponent(cleanUpiId)}&pn=${encodeURIComponent(
-          invoice.upiName || invoice.businessName,
-        )}&am=${dueAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(
-          `Bill ${invoice.invoiceNumber}`,
-        )}`
-      : '';
-
-  const genericUpiUrl = upiQuery ? `upi://pay?${upiQuery}` : '';
-  const phonePeUrl = upiQuery ? `phonepe://pay?${upiQuery}` : '';
-  const gpayUrl = upiQuery ? `tez://upi/pay?${upiQuery}` : '';
-  const paytmUrl = upiQuery ? `paytmmp://pay?${upiQuery}` : '';
+  const cleanUpiId = upiLinks.cleanUpiId;
 
   const handleDownloadQr = () => {
     if (!upiQrUrl) return;
@@ -181,14 +418,190 @@ export function PublicInvoicePortal({ token }: { token: string }) {
     a.click();
   };
 
-  const handleCopyText = async (text: string, field: 'upi' | 'amount') => {
+  const handleCopyText = async (
+    text: string,
+    field: 'upi' | 'mobile' | 'amount' | 'link',
+  ) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedField(field);
-      window.setTimeout(() => setCopiedField(null), 2000);
+      window.setTimeout(() => setCopiedField(null), 2200);
     } catch {
       // ignore clipboard restriction
     }
+  };
+
+  const currentPortalUrl =
+    typeof window !== 'undefined' ? buildCustomerInvoiceUrl(token, lang) : '';
+
+  const buildPdfObjects = (): {
+    billObj: Bill;
+    itemObjs: BillItem[];
+    bizObj: Business;
+    upiObj: UpiSetting | null;
+  } => {
+    const allowedMethods = ['Cash', 'UPI', 'Bank Transfer', 'Other', 'Unpaid'] as const;
+    const rawMethod = invoice.paymentMethod || (isPaid ? 'Cash' : 'Unpaid');
+    const safeMethod: Bill['paymentMethod'] = allowedMethods.includes(
+      rawMethod as Bill['paymentMethod'],
+    )
+      ? (rawMethod as Bill['paymentMethod'])
+      : 'Other';
+
+    const billObj: Bill = {
+      id: invoice.billId || token,
+      businessId: invoice.businessId,
+      ownerUid: '',
+      authorizedUids: [],
+      billNumber: invoice.invoiceNumber,
+      customerName: invoice.customerName,
+      customerMobile: invoice.customerPhoneMasked,
+      customerAddress: invoice.customerAddress,
+      itemsSummary: invoice.itemsSummary,
+      itemCount: lines.length || 1,
+      subtotal: invoice.subtotal ?? invoice.grandTotal,
+      discountAmount: invoice.discountAmount ?? 0,
+      taxableAmount: Math.max(
+        0,
+        (invoice.subtotal ?? invoice.grandTotal) - (invoice.discountAmount ?? 0),
+      ),
+      gstType: 'NONE',
+      cgstAmount: 0,
+      sgstAmount: 0,
+      igstAmount: 0,
+      totalTax: 0,
+      autoCharge: invoice.autoCharge ?? 0,
+      grandTotal: invoice.grandTotal,
+      amountPaid: invoice.amountPaid ?? 0,
+      pendingBalance: isPaid ? 0 : dueAmount,
+      paymentMethod: safeMethod,
+      paymentStatus: isPaid ? 'paid' : invoice.paymentStatus,
+      billStatus: 'active',
+      createdAt: invoice.issuedAtIso || invoice.createdAt || new Date().toISOString(),
+      createdByUid: '',
+      createdByName: '',
+      publicToken: token,
+      publicLinkRevoked: invoice.revoked,
+      verificationBarcode: invoice.verificationBarcode,
+    };
+
+    const itemObjs: BillItem[] = lines.map((l, idx) => ({
+      id: `${token}_${idx}`,
+      billId: billObj.id,
+      businessId: invoice.businessId,
+      ownerUid: '',
+      authorizedUids: [],
+      productId: `item_${idx}`,
+      productCode: '',
+      productName: l.name,
+      variantLabel: l.variant,
+      quantity: l.qty,
+      unitPrice: l.price,
+      discount: 0,
+      taxRate: 0,
+      taxAmount: 0,
+      lineTotal: l.total,
+    }));
+
+    const bizObj: Business = {
+      id: invoice.businessId,
+      name: invoice.businessName,
+      phone: invoice.businessPhone,
+      gstin: '',
+      logoUrl: logoSrc,
+      currency: 'INR',
+      taxEnabled: false,
+      ownerUid: '',
+      authorizedUids: [],
+      createdAt: invoice.createdAt || new Date().toISOString(),
+    };
+
+    const upiObj: UpiSetting | null =
+      cleanUpiId || invoice.upiQrImage
+        ? {
+            id: 'public_upi',
+            businessId: invoice.businessId,
+            ownerUid: '',
+            authorizedUids: [],
+            upiId: cleanUpiId,
+            accountHolderName: invoice.upiName || '',
+            businessName: invoice.businessName,
+            uploadedQrDataUrl: invoice.upiQrImage || '',
+            activeMode: invoice.upiQrImage ? 'uploaded' : 'generated',
+          }
+        : null;
+
+    return { billObj, itemObjs, bizObj, upiObj };
+  };
+
+  const handleSharePortalLink = async () => {
+    const shareText = isPaid
+      ? `${bizTitle} · ${invoice.invoiceNumber} (${formatCurrency(invoice.grandTotal)} - PAID): ${currentPortalUrl}`
+      : `${bizTitle} · ${invoice.invoiceNumber} — Balance Due: ${formatCurrency(dueAmount)}. View & Pay via PhonePe / UPI: ${currentPortalUrl}`;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({
+          title: `${invoice.invoiceNumber} - ${bizTitle}`,
+          text: shareText,
+          url: currentPortalUrl,
+        });
+        return;
+      }
+    } catch {
+      // fall through to copy
+    }
+    await handleCopyText(currentPortalUrl, 'link');
+  };
+
+  const handleWhatsAppImageShare = async () => {
+    if (sharingImage) return;
+    setSharingImage(true);
+    try {
+      const { billObj, itemObjs, bizObj, upiObj } = buildPdfObjects();
+      const generated = await generateBillShareImage(
+        billObj,
+        itemObjs,
+        bizObj,
+        null,
+        lang,
+        [],
+        upiObj,
+      );
+      const caption = isPaid
+        ? `${bizTitle} · ${invoice.invoiceNumber} (${formatCurrency(invoice.grandTotal)} - PAID)\n${currentPortalUrl}`
+        : `${bizTitle} · ${invoice.invoiceNumber} | Balance Due: ${formatCurrency(dueAmount)}\nPay via PhonePe / UPI: ${currentPortalUrl}`;
+
+      const canNativeFileShare =
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [generated.file] });
+
+      if (canNativeFileShare) {
+        await navigator.share({
+          files: [generated.file],
+          title: `${invoice.invoiceNumber} - ${bizTitle}`,
+          text: caption,
+        });
+        return;
+      }
+
+      const objUrl = URL.createObjectURL(generated.blob);
+      const dl = document.createElement('a');
+      dl.href = objUrl;
+      dl.download = generated.fileName;
+      document.body.appendChild(dl);
+      dl.click();
+      dl.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+    } finally {
+      setSharingImage(false);
+    }
+  };
+
+  const handleDownloadPdf = () => {
+    const { billObj, itemObjs, bizObj, upiObj } = buildPdfObjects();
+    generateInvoicePdf(billObj, itemObjs, bizObj, null, lang, [], upiObj);
   };
 
   return (
@@ -197,32 +610,64 @@ export function PublicInvoicePortal({ token }: { token: string }) {
       <AnimatedLogoWatermark src={logoSrc} />
 
       <div className="max-w-2xl mx-auto relative z-10 space-y-4">
-        <div className="flex items-center justify-between gap-3 no-print">
-          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            {tr(lang, 'Verified Customer Invoice', 'ధృవీకరించబడిన కస్టమర్ ఇన్‌వాయిస్')} ·{' '}
-            {invoice.invoiceNumber}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 no-print">
           <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              {tr(lang, 'Verified Customer Invoice', 'ధృవీకరించబడిన కస్టమర్ ఇన్‌వాయిస్')} ·{' '}
+              {invoice.invoiceNumber}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setLang((l) => (l === 'te' ? 'en' : 'te'))}
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold cursor-pointer"
+              onClick={() => void handleSharePortalLink()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              {lang === 'te' ? 'తెలుగు' : 'EN'}
+              {copiedField === 'link' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-cyan-400" />
+              )}
+              {copiedField === 'link'
+                ? tr(lang, 'Link Copied!', 'లింక్ కాపీ అయింది!')
+                : tr(lang, 'Share Link', 'లింక్ షేర్')}
+            </button>
+            <button
+              type="button"
+              disabled={sharingImage}
+              onClick={() => void handleWhatsAppImageShare()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-70 cursor-pointer"
+            >
+              {sharingImage ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ImageIcon className="w-3.5 h-3.5" />
+              )}
+              {sharingImage
+                ? tr(lang, 'Rendering...', 'తయారవుతోంది...')
+                : tr(lang, 'WhatsApp Image', 'వాట్సాప్ చిత్రం')}
             </button>
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#1D4ED8] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              {tr(lang, 'Print / Save PDF', 'ప్రింట్ / PDF సేవ్')}
+              {tr(lang, 'Print', 'ప్రింట్')}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#1D4ED8] cursor-pointer"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              {tr(lang, 'PDF', 'PDF')}
             </button>
           </div>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE2D7] dark:border-slate-800 shadow-xl overflow-hidden print-only-area">
-          <div className="bg-[#0A2240] text-white p-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE2D7] dark:border-slate-800 shadow-xl overflow-hidden print-only-area relative">
+          <div className="bg-[#0A2240] text-white p-6 flex flex-wrap items-center justify-between gap-4 relative z-10">
             <div className="flex items-center gap-3.5">
               <SafeImage
                 src={logoSrc}
@@ -236,16 +681,11 @@ export function PublicInvoicePortal({ token }: { token: string }) {
                     {tr(lang, 'Ph:', 'ఫోన్:')} {invoice.businessPhone}
                   </p>
                 )}
-                {invoice.businessGstin && (
-                  <p className="text-xs text-[#D4AF37]">
-                    {tr(lang, 'GSTIN:', 'జీఎస్‌టీఐఎన్:')} {invoice.businessGstin}
-                  </p>
-                )}
               </div>
             </div>
             <div className="text-right">
               <p className="text-xs uppercase tracking-wider text-cyan-300 font-semibold">
-                {tr(lang, 'Tax Invoice', 'ట్యాక్స్ ఇన్‌వాయిస్')}
+                {tr(lang, 'Invoice / Receipt', 'ఇన్‌వాయిస్ / రసీదు')}
               </p>
               <p className="text-lg font-bold font-mono-num">{invoice.invoiceNumber}</p>
               <p className="text-xs text-slate-300">
@@ -254,29 +694,52 @@ export function PublicInvoicePortal({ token }: { token: string }) {
             </div>
           </div>
 
-          <div className="p-6 space-y-6">
-            {/* Live Payment Status Banner */}
+          <div className="relative p-6 space-y-6">
+            {/* Centered Company Logo Watermark in middle background */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-0"
+            >
+              <img
+                src={logoSrc}
+                alt=""
+                className="w-56 h-56 sm:w-72 sm:h-72 object-contain opacity-[0.09]"
+              />
+            </div>
+            <div className="relative z-10 space-y-6">
+            {/* Live Payment Status Banner: replaces QR & Payment Apps with Amount Paid once settled */}
             {isPaid ? (
-              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-800 p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="w-6 h-6 shrink-0" />
-                  <div>
-                    <p className="text-sm font-extrabold uppercase tracking-wide">
-                      {tr(lang, 'PAID IN FULL', 'పూర్తిగా చెల్లించబడింది (PAID)')}
-                    </p>
-                    <p className="text-xs text-emerald-600 dark:text-emerald-400">
-                      {tr(lang, 'Paid via', 'చెల్లింపు విధానం:')}{' '}
-                      {translatePaymentMethod(invoice.paymentMethod, lang)} ·{' '}
-                      {formatCurrency(invoice.amountPaid ?? invoice.grandTotal)}
-                    </p>
+              <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border-2 border-emerald-300 dark:border-emerald-700 p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 text-emerald-800 dark:text-emerald-200">
+                    <div className="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <CheckCircle2 className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        {tr(lang, 'Amount Paid', 'చెల్లించిన మొత్తం')}
+                      </p>
+                      <p className="text-2xl font-extrabold font-mono-num text-emerald-900 dark:text-white">
+                        {formatCurrency(invoice.amountPaid ?? invoice.grandTotal)}
+                      </p>
+                    </div>
                   </div>
+                  <span className="px-3.5 py-1.5 rounded-full bg-emerald-600 text-white text-xs font-extrabold uppercase tracking-wider shadow-xs">
+                    ✓ {tr(lang, 'PAID IN FULL', 'పూర్తిగా చెల్లించబడింది')}
+                  </span>
                 </div>
-                <span className="px-3 py-1 rounded-full bg-emerald-600 text-white text-xs font-extrabold uppercase">
-                  {tr(lang, 'PAID', 'చెల్లించబడింది')}
-                </span>
+                <div className="pt-2.5 border-t border-emerald-200 dark:border-emerald-800/70 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-800 dark:text-emerald-300">
+                  <span>
+                    {tr(lang, 'Payment Mode:', 'చెల్లింపు విధానం:')}{' '}
+                    <strong>{translatePaymentMethod(invoice.paymentMethod, lang)}</strong>
+                  </span>
+                  <span className="font-mono-num font-bold">
+                    {tr(lang, 'Due Balance:', 'బాకీ మొత్తం:')} {formatCurrency(0)}
+                  </span>
+                </div>
               </div>
             ) : (
-              dueAmount > 0 && (
+              isDue && (
                 <div className="rounded-2xl bg-rose-50/75 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-800/70 p-4 sm:p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -293,22 +756,22 @@ export function PublicInvoicePortal({ token }: { token: string }) {
                     </span>
                   </div>
 
-                  {invoice.upiId ? (
+                  {cleanUpiId || upiQrUrl ? (
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
                       {upiQrUrl && (
                         <div className="sm:col-span-5 flex flex-col items-center bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
                           <img
                             src={upiQrUrl}
-                            alt="UPI Payment QR"
-                            className="w-40 h-40 rounded-lg"
+                            alt="Owner Payment Scanner QR"
+                            className="w-44 h-44 rounded-lg object-contain"
                           />
-                          <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-1 text-center break-all">
-                            {invoice.upiId}
+                          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-1.5 text-center">
+                            {tr(lang, 'Scan QR to Pay', 'చెల్లించడానికి QR స్కాన్ చేయండి')}
                           </p>
                           <button
                             type="button"
                             onClick={handleDownloadQr}
-                            className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] dark:text-cyan-400 hover:underline cursor-pointer no-print"
+                            className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] dark:text-cyan-400 hover:underline cursor-pointer no-print"
                           >
                             <Download className="w-3 h-3" />
                             {tr(lang, 'Save QR Image', 'QR చిత్రం సేవ్')}
@@ -316,98 +779,83 @@ export function PublicInvoicePortal({ token }: { token: string }) {
                         </div>
                       )}
 
-                      <div className="sm:col-span-7 space-y-2.5 no-print">
-                        <p className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                          <Smartphone className="w-4 h-4 text-[#1D4ED8] dark:text-cyan-400" />
-                          {tr(
-                            lang,
-                            'Pay directly using PhonePe, GPay, Paytm or any UPI App:',
-                            'PhonePe, GPay, Paytm లేదా ఏదైనా UPI యాప్ ద్వారా చెల్లించండి:',
-                          )}
-                        </p>
+                      {cleanUpiId && (
+                        <div className="sm:col-span-7 space-y-2.5 no-print">
+                          <p className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                            <Smartphone className="w-4 h-4 text-[#5F259F] dark:text-purple-400" />
+                            {tr(
+                              lang,
+                              'Tap PhonePe / UPI to pay directly:',
+                              'నేరుగా చెల్లించడానికి PhonePe / UPI నొక్కండి:',
+                            )}
+                          </p>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {/* Primary 1-tap PhonePe Button — opens PhonePe directly to the UPI ID holder */}
                           <a
-                            href={phonePeUrl}
-                            className="py-2.5 px-3 rounded-xl bg-[#5F259F] text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:opacity-95 shadow-sm"
+                            href={upiLinks.phonePeUrl}
+                            target="_top"
+                            className="w-full py-3.5 px-4 rounded-xl bg-[#5F259F] text-white text-sm font-extrabold flex items-center justify-center gap-2 hover:opacity-95 shadow-md"
                           >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            {tr(lang, 'PhonePe', 'PhonePe')}
+                            <ExternalLink className="w-4 h-4" />
+                            {tr(
+                              lang,
+                              `Pay ${formatCurrency(dueAmount)} with PhonePe`,
+                              `PhonePe ద్వారా ${formatCurrency(dueAmount)} చెల్లించండి`,
+                            )}
                           </a>
-                          <a
-                            href={gpayUrl}
-                            className="py-2.5 px-3 rounded-xl bg-[#1A73E8] text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:opacity-95 shadow-sm"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            {tr(lang, 'Google Pay', 'GPay')}
-                          </a>
-                          <a
-                            href={paytmUrl}
-                            className="py-2.5 px-3 rounded-xl bg-[#00BAF2] text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 hover:opacity-95 shadow-sm"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            {tr(lang, 'Paytm', 'Paytm')}
-                          </a>
-                        </div>
 
-                        <a
-                          href={genericUpiUrl}
-                          className="w-full py-2.5 px-3 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 hover:opacity-95 shadow-sm"
-                        >
-                          <QrCode className="w-4 h-4" />
-                          {tr(
-                            lang,
-                            `Open Any UPI App (Pay ${formatCurrency(dueAmount)})`,
-                            `ఏదైనా UPI యాప్ తెరవండి (${formatCurrency(dueAmount)})`,
-                          )}
-                        </a>
+                          <div className="grid grid-cols-3 gap-2">
+                            <a
+                              href={upiLinks.gpayUrl}
+                              target="_top"
+                              className="py-2.5 px-2.5 rounded-xl bg-[#1A73E8] text-white text-xs font-bold flex items-center justify-center gap-1 hover:opacity-95 shadow-sm"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                              {tr(lang, 'GPay', 'GPay')}
+                            </a>
+                            <a
+                              href={upiLinks.paytmUrl}
+                              target="_top"
+                              className="py-2.5 px-2.5 rounded-xl bg-[#00BAF2] text-slate-950 text-xs font-bold flex items-center justify-center gap-1 hover:opacity-95 shadow-sm"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                              Paytm
+                            </a>
+                            <a
+                              href={upiLinks.genericUpiUrl}
+                              target="_top"
+                              className="py-2.5 px-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold flex items-center justify-center gap-1 hover:opacity-95 shadow-sm"
+                            >
+                              <QrCode className="w-3.5 h-3.5 shrink-0" />
+                              {tr(lang, 'Any UPI', 'UPI')}
+                            </a>
+                          </div>
 
-                        <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
-                            onClick={() => void handleCopyText(cleanUpiId, 'upi')}
-                            className="py-2 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
+                            onClick={() => void handleSharePortalLink()}
+                            className="w-full py-2 px-2.5 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer hover:bg-emerald-100"
                           >
-                            {copiedField === 'upi' ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5 text-slate-500" />
-                            )}
-                            {copiedField === 'upi'
-                              ? tr(lang, 'UPI Copied!', 'UPI కాపీ అయింది!')
-                              : tr(lang, 'Copy UPI ID', 'UPI ID కాపీ')}
+                            <Share2 className="w-3.5 h-3.5" />
+                            {tr(lang, 'Share Payment Link', 'పేమెంట్ లింక్ షేర్')}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyText(dueAmount.toFixed(2), 'amount')}
-                            className="py-2 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
-                          >
-                            {copiedField === 'amount' ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5 text-slate-500" />
-                            )}
-                            {copiedField === 'amount'
-                              ? tr(lang, 'Amount Copied!', 'మొత్తం కాపీ అయింది!')
-                              : tr(lang, `Copy ₹${dueAmount.toFixed(0)}`, `₹${dueAmount.toFixed(0)} కాపీ`)}
-                          </button>
-                        </div>
 
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                          {tr(
-                            lang,
-                            'Tip: If your UPI app restricts direct links, tap "Save QR Image" and use Scan from Gallery inside PhonePe/GPay, or pay directly to the copied UPI ID. Once owner marks received, this page turns PAID automatically.',
-                            'సూచన: నేరుగా యాప్ తెరుచుకోకపోతే "QR చిత్రం సేవ్" నొక్కి PhonePe/GPay లో గ్యాలరీ నుండి స్కాన్ చేయండి లేదా UPI ID కాపీ చేసి చెల్లించండి. యజమాని అందినట్లు నమోదు చేయగానే ఈ బిల్ PAID గా మారుతుంది.',
-                          )}
-                        </p>
-                      </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                            {tr(
+                              lang,
+                              'Tap PhonePe above or scan the QR to pay directly. Once the owner confirms payment, this page updates to PAID automatically.',
+                              'పైనున్న PhonePe నొక్కండి లేదా QR స్కాన్ చేసి నేరుగా చెల్లించండి. యజమాని చెల్లింపు నిర్ధారించగానే ఈ బిల్ ఆటోమేటిక్‌గా PAID గా మారుతుంది.',
+                            )}
+                          </p>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <p className="text-xs text-rose-700 dark:text-rose-300">
                       {tr(
                         lang,
-                        'Owner UPI ID is not configured yet. Please pay Cash or ask owner for UPI QR.',
-                        'యజమాని UPI ID ఇంకా సెట్ చేయబడలేదు. దయచేసి నగదు లేదా యజమాని QR ద్వారా చెల్లించండి.',
+                        'Owner payment scanner is not configured yet. Please pay Cash or ask owner for QR.',
+                        'యజమాని చెల్లింపు స్కానర్ ఇంకా సెట్ చేయబడలేదు. దయచేసి నగదు లేదా యజమాని QR ద్వారా చెల్లించండి.',
                       )}
                     </p>
                   )}
@@ -445,12 +893,13 @@ export function PublicInvoicePortal({ token }: { token: string }) {
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   {lang === 'te'
-                    ? translateStatus(invoice.paymentStatus, 'te')
-                    : invoice.paymentStatus.toUpperCase()}
+                    ? translateStatus(isPaid ? 'paid' : invoice.paymentStatus, 'te')
+                    : (isPaid ? 'PAID' : invoice.paymentStatus.toUpperCase())}
                 </p>
                 {invoice.paymentMethod && (
                   <p className="text-xs text-slate-500">
-                    {tr(lang, 'Mode:', 'విధానం:')} {translatePaymentMethod(invoice.paymentMethod, lang)}
+                    {tr(lang, 'Mode:', 'విధానం:')}{' '}
+                    {translatePaymentMethod(invoice.paymentMethod, lang)}
                   </p>
                 )}
               </div>
@@ -497,12 +946,21 @@ export function PublicInvoicePortal({ token }: { token: string }) {
             )}
 
             <div className="flex flex-col sm:flex-row justify-between gap-6 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                <FileDown className="w-4 h-4 text-slate-400" />
-                <span>
-                  {tr(lang, 'Digital Verified Receipt', 'ధృవీకరించబడిన డిజిటల్ రసీదు')} ·{' '}
-                  {invoice.verificationBarcode || invoice.invoiceNumber}
-                </span>
+              <div className="text-xs text-slate-500 flex flex-col items-start gap-2">
+                <div className="flex items-center gap-1.5">
+                  <FileDown className="w-4 h-4 text-slate-400" />
+                  <span>
+                    {tr(lang, 'Digital Verified Receipt', 'ధృవీకరించబడిన డిజిటల్ రసీదు')} ·{' '}
+                    <strong className="font-mono text-slate-700 dark:text-slate-200">
+                      {invoice.verificationBarcode || invoice.invoiceNumber}
+                    </strong>
+                  </span>
+                </div>
+                <BarcodeGraphic
+                  value={invoice.verificationBarcode || invoice.invoiceNumber}
+                  height={38}
+                  className="border border-slate-200"
+                />
               </div>
 
               <div className="w-full sm:w-64 space-y-1.5 text-sm">
@@ -514,12 +972,6 @@ export function PublicInvoicePortal({ token }: { token: string }) {
                   <div className="flex justify-between text-emerald-600">
                     <span>{tr(lang, 'Discount', 'డిస్కౌంట్')}</span>
                     <span className="font-mono-num">-{formatCurrency(invoice.discountAmount)}</span>
-                  </div>
-                )}
-                {(invoice.totalTax ?? 0) > 0 && (
-                  <div className="flex justify-between text-slate-600 dark:text-slate-400">
-                    <span>{tr(lang, 'GST Tax', 'జీఎస్‌టీ')}</span>
-                    <span className="font-mono-num">{formatCurrency(invoice.totalTax)}</span>
                   </div>
                 )}
                 {(invoice.autoCharge ?? 0) > 0 && (
@@ -536,13 +988,14 @@ export function PublicInvoicePortal({ token }: { token: string }) {
                   <span>{tr(lang, 'Paid', 'చెల్లించినది')}</span>
                   <span className="font-mono-num">{formatCurrency(invoice.amountPaid)}</span>
                 </div>
-                {dueAmount > 0 && (
+                {isDue && (
                   <div className="flex justify-between text-xs font-semibold text-rose-600">
                     <span>{tr(lang, 'Pending Balance', 'బాకీ మొత్తం')}</span>
                     <span className="font-mono-num">{formatCurrency(dueAmount)}</span>
                   </div>
                 )}
               </div>
+            </div>
             </div>
           </div>
         </div>

@@ -87,7 +87,7 @@ export function ProfileView() {
               ok: isAdmin || Boolean(userAccount.canManageProducts),
             },
             {
-              label: tr(lang, 'View Business Reports & GST', 'వ్యాపార నివేదికలు & జీఎస్‌టీ చూడుట'),
+              label: tr(lang, 'View Business Reports & Analytics', 'వ్యాపార నివేదికలు & విశ్లేషణ చూడుట'),
               ok: isAdmin || Boolean(userAccount.canViewReports),
             },
             {

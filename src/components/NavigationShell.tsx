@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import {
   BarChart3,
   Bell,
+  Box,
   Boxes,
   ChevronLeft,
   ChevronRight,
@@ -12,17 +13,14 @@ import {
   HelpCircle,
   History,
   LayoutDashboard,
-  Lock,
   LogOut,
   Menu,
   Monitor,
-  Moon,
   Package,
   Printer,
   QrCode,
   ScanLine,
   Settings,
-  Sun,
   UserCog,
   UserRound,
   Users,
@@ -39,7 +37,6 @@ import {
   translateStatus,
 } from '../utils/i18n';
 import { AnimatedLogoWatermark } from './AnimatedLogoWatermark';
-import { PWAInstallButton } from './PWAInstallButton';
 import { SafeImage } from './SafeImage';
 
 interface NavigationShellProps {
@@ -61,11 +58,7 @@ export function NavigationShell({
     isAdmin,
     notifications,
     approvalRequests,
-    theme,
     catalogLanguage,
-    toggleTheme,
-    toggleCatalogLanguage,
-    lockWithMpin,
     logout,
   } = useApp();
 
@@ -97,6 +90,7 @@ export function NavigationShell({
     { id: 'invoices', label: 'Invoices', labelTe: 'ఇన్‌వాయిస్‌లు', icon: FileText, visible: true },
     { id: 'receipts', label: 'Thermal Receipts', labelTe: 'థర్మల్ రసీదులు', icon: Printer, visible: true },
     { id: 'products', label: 'Products', labelTe: 'వస్తువులు', icon: Package, visible: true },
+    { id: 'showroom', label: '3D Showroom', labelTe: '3D షోరూమ్', icon: Box, visible: true },
     { id: 'inventory', label: 'Inventory', labelTe: 'స్టాక్ వివరాలు', icon: Boxes, visible: true },
     { id: 'customers', label: 'Customers', labelTe: 'కస్టమర్లు', icon: Users, visible: true },
     { id: 'cashbook', label: 'Income & Expenses', labelTe: 'ఆదాయం & ఖర్చులు', icon: Wallet, visible: true },
@@ -325,9 +319,9 @@ export function NavigationShell({
 
       {/* Main Content Column */}
       <div className="flex-1 min-w-0 flex flex-col relative z-10">
-        {/* Top App Bar */}
-        <header className="sticky top-0 z-20 h-16 px-3 sm:px-6 bg-[#FAF8F5]/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-[#EAE2D7] dark:border-slate-800 flex items-center justify-between gap-3 no-print">
-          <div className="flex items-center gap-2.5 min-w-0">
+        {/* Top App Bar — Clean App Name Only */}
+        <header className="sticky top-0 z-20 h-14 px-3 sm:px-6 bg-[#FAF8F5]/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#EAE2D7] dark:border-slate-800 flex items-center gap-3 no-print">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -341,72 +335,9 @@ export function NavigationShell({
               alt={bizName}
               className="w-9 h-9 rounded-xl object-cover border border-[#EAE2D7] dark:border-slate-700 bg-white shadow-2xs shrink-0 lg:hidden"
             />
-            <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-[#0A2240] dark:text-white font-display truncate">
-                {bizName}
-              </h2>
-              <p className="hidden sm:block text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {(() => {
-                  const found = navItems.find((n) => n.id === activeView);
-                  return found
-                    ? isTe
-                      ? found.labelTe
-                      : found.label
-                    : tr(lang, 'Dashboard', 'డ్యాష్‌బోర్డ్');
-                })()}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={toggleCatalogLanguage}
-              title={tr(lang, 'Switch to Telugu', 'ఆంగ్లానికి మార్చండి')}
-              className="px-2.5 py-1.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-bold text-[#0A2240] dark:text-cyan-300 cursor-pointer shrink-0"
-            >
-              {isTe ? 'తెలుగు' : 'EN'}
-            </button>
-
-            <PWAInstallButton />
-
-            {userAccount?.mpinEnabled && (
-              <button
-                type="button"
-                onClick={lockWithMpin}
-                title={tr(lang, 'Quick-Lock with MPIN', 'MPIN తో లాక్ చేయండి')}
-                className="p-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer shrink-0"
-              >
-                <Lock className="w-4 h-4" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={
-                theme === 'dark'
-                  ? tr(lang, 'Switch to Light theme', 'లైట్ థీమ్‌కు మార్చండి')
-                  : tr(lang, 'Switch to Midnight Dark theme', 'డార్క్ థీమ్‌కు మార్చండి')
-              }
-              className="p-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer shrink-0"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenNotifications}
-              title={tr(lang, 'Notifications & Approvals', 'నోటిఫికేషన్లు & ఆమోదాలు')}
-              className="relative p-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer shrink-0"
-            >
-              <Bell className="w-4 h-4" />
-              {badgeCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
-                  {badgeCount > 99 ? '99+' : badgeCount}
-                </span>
-              )}
-            </button>
+            <h1 className="font-display font-bold text-sm sm:text-base text-[#0A2240] dark:text-white truncate">
+              {bizName}
+            </h1>
           </div>
         </header>
 

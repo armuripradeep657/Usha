@@ -1,23 +1,33 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
+  Barcode,
+  Camera,
   CheckCircle,
+  CheckSquare,
   Copy,
   Edit3,
   FileDown,
+  HardHat,
   IndianRupee,
   Link2Off,
-  Printer,
+  Loader2,
+  MessageCircle,
+  PlusCircle,
   QrCode,
+  Receipt,
   RotateCcw,
   Search,
   Share2,
+  Square,
   Trash2,
+  Wallet,
+  X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useApp } from '../context/AppContext';
 import type { Bill, BillItem } from '../types';
-import { formatCurrency, formatDateTime } from '../utils/format';
+import { formatCurrency, formatDateTime, todayYmd } from '../utils/format';
 import {
   resolveCompanyName,
   resolveCustomerName,
@@ -29,6 +39,9 @@ import {
   translateVariant,
 } from '../utils/i18n';
 import { generateInvoicePdf } from '../utils/pdf';
+import { buildCustomerInvoiceUrl } from '../utils/publicUrl';
+import { buildUpiQrUri } from '../utils/upi';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface BillsViewProps {
   mode?: 'history' | 'invoices' | 'receipts';
@@ -36,11 +49,17 @@ interface BillsViewProps {
   onEditBill: (bill: Bill, items: BillItem[], approvalId?: string) => void;
 }
 
+type HistoryCategoryTab = 'all' | 'bills' | 'labour' | 'cashbook';
+type OwnershipFilter = 'all' | 'staff' | 'mine';
+type BillLifecycleTab = 'active' | 'cancelled' | 'trash';
+
 export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: BillsViewProps) {
   const {
     bills,
     billItems,
     products,
+    labourWorks,
+    shopEntries,
     business,
     businessSettings,
     upiSettings,
@@ -55,21 +74,61 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
     softDeleteBill,
     restoreBill,
     purgeBill,
+    upsertLabourWork,
+    deleteLabourWork,
+    deleteShopEntry,
     submitApprovalRequest,
-    sendBillMessage,
     pushToast,
   } = useApp();
 
   const lang = catalogLanguage;
-  const [tab, setTab] = useState<'active' | 'cancelled' | 'trash'>('active');
+
+  const [categoryTab, setCategoryTab] = useState<HistoryCategoryTab>(
+    mode === 'history' ? 'all' : 'bills',
+  );
+  const [ownershipFilter, setOwnershipFilter] = useState<OwnershipFilter>('all');
+  const [lifecycleTab, setLifecycleTab] = useState<BillLifecycleTab>('active');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'partial' | 'pending'>('all');
+  const [scannerOpen, setScannerOpen] = useState(false);
+
+  // Selected Bill Modal (Barcode Lookup / Details) & Focused Record Payment Modal
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
+  const [payModalBill, setPayModalBill] = useState<Bill | null>(null);
   const [payAmount, setPayAmount] = useState<string>('');
   const [payMethod, setPayMethod] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Other'>('Cash');
+  const [payNotes, setPayNotes] = useState<string>('');
   const [cancelReason, setCancelReason] = useState('');
   const [editRequestReason, setEditRequestReason] = useState('');
   const [dueQrUrl, setDueQrUrl] = useState('');
+
+  // In-app Confirm Dialogs for Cancel & Delete
+  const [confirmDeleteBill, setConfirmDeleteBill] = useState<Bill | null>(null);
+  const [confirmCancelBill, setConfirmCancelBill] = useState<Bill | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
+  // Long-press multi-select state
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  // Quick Labour Add state
+  const [showAddLabour, setShowAddLabour] = useState(false);
+  const [workerName, setWorkerName] = useState('');
+  const [workDone, setWorkDone] = useState('');
+  const [workDate, setWorkDate] = useState(todayYmd());
+  const [wageAmount, setWageAmount] = useState('');
+  const [wageMethod, setWageMethod] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Unpaid'>('Cash');
+
+  const activeBillsCount = useMemo(
+    () => bills.filter((b) => !b.isDeleted && b.billStatus === 'active').length,
+    [bills],
+  );
+  const cancelledCount = useMemo(
+    () => bills.filter((b) => !b.isDeleted && b.billStatus !== 'active').length,
+    [bills],
+  );
+  const trashCount = useMemo(() => bills.filter((b) => Boolean(b.isDeleted)).length, [bills]);
 
   const selectedBill = useMemo(
     () => (selectedBillId ? bills.find((b) => b.id === selectedBillId) || null : null),
@@ -78,33 +137,74 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
 
   const filteredBills = useMemo(() => {
     return bills.filter((b) => {
-      if (tab === 'trash') {
+      if (lifecycleTab === 'trash') {
         if (!b.isDeleted) return false;
-      } else if (tab === 'cancelled') {
+      } else if (lifecycleTab === 'cancelled') {
         if (b.isDeleted || b.billStatus === 'active') return false;
       } else {
         if (b.isDeleted || b.billStatus !== 'active') return false;
       }
 
+      if (ownershipFilter === 'mine' && userAccount?.uid) {
+        if (b.createdByUid !== userAccount.uid) return false;
+      } else if (ownershipFilter === 'staff' && userAccount?.uid) {
+        if (b.createdByUid === userAccount.uid) return false;
+      }
+
       if (statusFilter !== 'all' && b.paymentStatus !== statusFilter) return false;
+
       if (!search.trim()) return true;
       const q = search.toLowerCase().trim();
       return (
         b.billNumber.toLowerCase().includes(q) ||
+        (b.verificationBarcode || '').toLowerCase().includes(q) ||
         b.customerName.toLowerCase().includes(q) ||
-        (b.customerMobile || '').toLowerCase().includes(q)
+        (b.customerMobile || '').toLowerCase().includes(q) ||
+        (b.itemsSummary || '').toLowerCase().includes(q) ||
+        (b.createdByName || '').toLowerCase().includes(q)
       );
     });
-  }, [bills, search, statusFilter, tab]);
+  }, [bills, lifecycleTab, ownershipFilter, search, statusFilter, userAccount?.uid]);
+
+  const filteredLabour = useMemo(() => {
+    if (!search.trim()) return labourWorks;
+    const q = search.toLowerCase().trim();
+    return labourWorks.filter(
+      (l) =>
+        l.workerName.toLowerCase().includes(q) ||
+        l.workDone.toLowerCase().includes(q) ||
+        l.workDate.includes(q),
+    );
+  }, [labourWorks, search]);
+
+  const filteredCashbook = useMemo(() => {
+    if (!search.trim()) return shopEntries;
+    const q = search.toLowerCase().trim();
+    return shopEntries.filter(
+      (e) =>
+        e.title.toLowerCase().includes(q) ||
+        (e.category || '').toLowerCase().includes(q) ||
+        e.entryDate.includes(q),
+    );
+  }, [shopEntries, search]);
 
   const selectedItems = useMemo(
     () => (selectedBill ? billItems.filter((i) => i.billId === selectedBill.id) : []),
     [billItems, selectedBill],
   );
 
+  const selectedBillIsPaid = Boolean(
+    selectedBill &&
+      selectedBill.billStatus === 'active' &&
+      (selectedBill.paymentStatus === 'paid' || Number(selectedBill.pendingBalance || 0) <= 0.01),
+  );
+  const selectedBillIsDue = Boolean(
+    selectedBill && selectedBill.billStatus === 'active' && !selectedBillIsPaid,
+  );
+
   useEffect(() => {
     let active = true;
-    if (!selectedBill || selectedBill.billStatus !== 'active' || selectedBill.pendingBalance <= 0) {
+    if (!selectedBill || !selectedBillIsDue) {
       setDueQrUrl('');
       return;
     }
@@ -116,12 +216,18 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
             upiSettings.accountHolderName ||
             resolveOwnerName(business?.proprietor, lang) ||
             resolveCompanyName(business?.name, lang);
-          const upiUri = `upi://pay?pa=${encodeURIComponent(
-            upiSettings.upiId.trim(),
-          )}&pn=${encodeURIComponent(pn)}&am=${selectedBill.pendingBalance.toFixed(
-            2,
-          )}&cu=INR&tn=${encodeURIComponent(selectedBill.billNumber)}`;
-          const dataUrl = await QRCode.toDataURL(upiUri, { width: 200, margin: 1 });
+          const upiUri = buildUpiQrUri({
+            upiId: upiSettings.upiId,
+            payeeName: pn,
+            amount: selectedBill.pendingBalance,
+            note: `Bill ${selectedBill.billNumber}`,
+            transactionRef: selectedBill.billNumber,
+          });
+          const dataUrl = await QRCode.toDataURL(upiUri, {
+            width: 220,
+            margin: 1,
+            errorCorrectionLevel: 'M',
+          });
           if (active) setDueQrUrl(dataUrl);
           return;
         }
@@ -129,9 +235,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
           if (active) setDueQrUrl(upiSettings.uploadedQrDataUrl);
           return;
         }
-        const portalLink = `${window.location.origin}/?invoice=${selectedBill.publicToken}${
-          lang === 'te' ? '&lang=te' : ''
-        }`;
+        const portalLink = buildCustomerInvoiceUrl(selectedBill.publicToken, lang);
         const dataUrl = await QRCode.toDataURL(portalLink, { width: 200, margin: 1 });
         if (active) setDueQrUrl(dataUrl);
       } catch {
@@ -142,12 +246,10 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
     return () => {
       active = false;
     };
-  }, [business?.name, business?.proprietor, lang, selectedBill, upiSettings]);
+  }, [business?.name, business?.proprietor, lang, selectedBill, selectedBillIsDue, upiSettings]);
 
   const handleCopyLink = async (bill: Bill) => {
-    const url = `${window.location.origin}/?invoice=${bill.publicToken}${
-      lang === 'te' ? '&lang=te' : ''
-    }`;
+    const url = buildCustomerInvoiceUrl(bill.publicToken, lang);
     try {
       await navigator.clipboard.writeText(url);
       pushToast({
@@ -159,50 +261,6 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
         type: 'info',
         title: tr(lang, 'Invoice Link', 'ఇన్‌వాయిస్ లింక్'),
         message: url,
-      });
-    }
-  };
-
-  const handleWhatsAppShare = async (bill: Bill) => {
-    if (!bill.customerMobile) {
-      pushToast({
-        type: 'error',
-        title: tr(lang, 'Customer mobile missing on this bill', 'ఈ బిల్‌లో కస్టమర్ మొబైల్ నంబర్ లేదు'),
-      });
-      return;
-    }
-    const url = `${window.location.origin}/?invoice=${bill.publicToken}${
-      lang === 'te' ? '&lang=te' : ''
-    }`;
-    const bizName = resolveCompanyName(business?.name, lang);
-    const text =
-      lang === 'te'
-        ? bill.pendingBalance > 0
-          ? `నమస్తే ${resolveCustomerName(bill.customerName, 'te')}, ${bizName} ఇన్‌వాయిస్ ${
-              bill.billNumber
-            }: మొత్తం ₹${bill.grandTotal.toFixed(2)}, బాకీ ₹${bill.pendingBalance.toFixed(
-              2,
-            )}. బిల్ చూడటానికి & PhonePe / UPI ద్వారా చెల్లించడానికి లింక్: ${url}`
-          : `నమస్తే ${resolveCustomerName(bill.customerName, 'te')}, ${bizName} ఇన్‌వాయిస్ ${
-              bill.billNumber
-            }: మొత్తం ₹${bill.grandTotal.toFixed(2)} పూర్తిగా చెల్లించబడింది. రసీదు లింక్: ${url}`
-        : bill.pendingBalance > 0
-        ? `Namaste ${bill.customerName}, ${bizName} Invoice ${bill.billNumber}: Total Rs.${bill.grandTotal.toFixed(
-            2,
-          )}, Balance Due Rs.${bill.pendingBalance.toFixed(
-            2,
-          )}. View bill & pay via PhonePe / UPI: ${url}`
-        : `Namaste ${bill.customerName}, ${bizName} Invoice ${bill.billNumber}: Total Rs.${bill.grandTotal.toFixed(
-            2,
-          )} — PAID IN FULL. View receipt: ${url}`;
-    try {
-      const res = await sendBillMessage('whatsapp', bill.customerMobile, bill, text);
-      if (res.shareUrl) window.location.assign(res.shareUrl);
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: tr(lang, 'WhatsApp Error', 'వాట్సాప్ లోపం'),
-        message: err instanceof Error ? err.message : String(err),
       });
     }
   };
@@ -242,14 +300,156 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
     setEditRequestReason('');
   };
 
+  const toggleSelectBill = (billId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(billId)) next.delete(billId);
+      else next.add(billId);
+      return next;
+    });
+  };
+
+  const handleCardPointerDown = (billId: string) => {
+    longPressTriggeredRef.current = false;
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      toggleSelectBill(billId);
+    }, 450);
+  };
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const handleScanLookup = (code: string) => {
+    const clean = code.trim();
+    setSearch(clean);
+    const q = clean.toLowerCase();
+    const match = bills.find(
+      (b) =>
+        !b.isDeleted &&
+        ((b.verificationBarcode || '').toLowerCase() === q ||
+          b.billNumber.toLowerCase() === q),
+    );
+    if (match) {
+      setCategoryTab('bills');
+      setLifecycleTab(match.billStatus === 'active' ? 'active' : 'cancelled');
+      setSelectedBillId(match.id);
+      setPayAmount(String(match.pendingBalance || ''));
+      return { matched: true, label: `${match.billNumber} · ${match.customerName}` };
+    }
+    return {
+      matched: false,
+      label: tr(lang, `Filtered by: ${clean}`, `ఫిల్టర్: ${clean}`),
+    };
+  };
+
+  const handleBulkMarkPaid = async (method: 'Cash' | 'UPI') => {
+    const ids = Array.from(selectedIds);
+    setActionBusy(true);
+    try {
+      for (const id of ids) {
+        const b = bills.find((x) => x.id === id);
+        if (
+          b &&
+          b.billStatus === 'active' &&
+          !b.isDeleted &&
+          b.paymentStatus !== 'paid' &&
+          Number(b.pendingBalance || 0) > 0.01
+        ) {
+          await recordPayment(b.id, b.pendingBalance, method);
+        }
+      }
+      setSelectedIds(new Set());
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: tr(lang, 'Payment update failed', 'చెల్లింపు అప్‌డేట్ విఫలమైంది'),
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleMarkBillPaid = async (
+    billId: string,
+    amount: number,
+    method: 'Cash' | 'UPI' | 'Bank Transfer' | 'Other',
+    notes?: string,
+  ): Promise<boolean> => {
+    if (actionBusy) return false;
+    setActionBusy(true);
+    try {
+      await recordPayment(billId, amount, method, notes);
+      return true;
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: tr(lang, 'Could not record payment', 'చెల్లింపు నమోదు కాలేదు'),
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleBulkTrash = async () => {
+    if (!isAdmin) return;
+    const ids = Array.from(selectedIds);
+    setActionBusy(true);
+    try {
+      for (const id of ids) {
+        await softDeleteBill(id);
+      }
+      setSelectedIds(new Set());
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const openPayModal = (bill: Bill) => {
+    setPayModalBill(bill);
+    setPayAmount(String(bill.pendingBalance || ''));
+    setPayMethod('Cash');
+    setPayNotes('');
+  };
+
+  const resolveItemsLine = (b: Bill): string => {
+    const items = billItems.filter((i) => i.billId === b.id);
+    if (items.length > 0) {
+      return items
+        .map((it) => {
+          const name = resolveProductName(
+            { productId: it.productId, productCode: it.productCode, productName: it.productName },
+            products,
+            lang,
+          );
+          const v = it.variantLabel ? ` (${translateVariant(it.variantLabel, lang)})` : '';
+          return `${name}${v} x${it.quantity}`;
+        })
+        .join(', ');
+    }
+    return b.itemsSummary || `${b.itemCount} ${tr(lang, 'items', 'వస్తువులు')}`;
+  };
+
+  const showBillsSection = categoryTab === 'all' || categoryTab === 'bills';
+  const showLabourSection = mode === 'history' && (categoryTab === 'all' || categoryTab === 'labour');
+  const showCashbookSection = mode === 'history' && (categoryTab === 'all' || categoryTab === 'cashbook');
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {mode !== 'history' && (
         <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-xs flex items-center justify-between gap-3">
           <div>
             <p className="text-sm font-bold text-[#0A2240] dark:text-white">
               {mode === 'invoices'
-                ? tr(lang, 'Tax Invoices, Due QR & Pay Links', 'ట్యాక్స్ ఇన్‌వాయిస్‌లు, బాకీ QR & పే లింకులు')
+                ? tr(lang, 'Invoices, Due QR & Pay Links', 'ఇన్‌వాయిస్‌లు, బాకీ QR & పే లింకులు')
                 : tr(lang, 'Thermal Receipts Archive', 'థర్మల్ రసీదుల ఆర్కైవ్')}
             </p>
             <p className="text-xs text-slate-500">
@@ -266,39 +466,49 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                   )}
             </p>
           </div>
-          <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#0A2240]/10 text-[#0A2240] dark:bg-cyan-500/15 dark:text-cyan-300 uppercase">
-            {mode === 'invoices' ? tr(lang, 'invoices', 'ఇన్‌వాయిస్‌లు') : tr(lang, 'receipts', 'రసీదులు')}
-          </span>
         </div>
       )}
 
-      {/* Toolbar */}
-      <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5">
+      {/* Top Segmented History Category Tabs: All | Bills | Labour | Income & Exp */}
+      {mode === 'history' && (
+        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/90 dark:bg-slate-900 p-1.5 shadow-2xs grid grid-cols-4 gap-1">
           {(
             [
-              { id: 'active', label: tr(lang, 'Active Bills', 'యాక్టివ్ బిల్లులు') },
-              { id: 'cancelled', label: tr(lang, 'Cancelled / Refunded', 'రద్దు / రీఫండ్') },
-              { id: 'trash', label: tr(lang, 'Trash', 'ట్రాష్') },
+              { id: 'all', label: tr(lang, 'All', 'అన్నీ') },
+              {
+                id: 'bills',
+                label: `${tr(lang, 'Bills', 'బిల్లులు')} (${activeBillsCount})`,
+              },
+              {
+                id: 'labour',
+                label: `${tr(lang, 'Labour', 'లేబర్')} (${labourWorks.length})`,
+              },
+              {
+                id: 'cashbook',
+                label: tr(lang, 'Income & Exp', 'ఆదాయం & ఖర్చు'),
+              },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                tab === t.id
-                  ? 'bg-[#0A2240] text-white dark:bg-cyan-500 dark:text-slate-950'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              onClick={() => setCategoryTab(t.id)}
+              className={`py-2 px-2 rounded-xl text-xs font-bold truncate transition cursor-pointer ${
+                categoryTab === t.id
+                  ? 'bg-[#0A2240] text-white dark:bg-cyan-500 dark:text-slate-950 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
               {t.label}
             </button>
           ))}
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[240px]">
-          <div className="relative flex-1 max-w-xs">
+      {/* Search + Scan Barcode + Ownership Switcher Card */}
+      <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900 p-3.5 shadow-2xs space-y-3">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -306,199 +516,608 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
               onChange={(e) => setSearch(e.target.value)}
               placeholder={tr(
                 lang,
-                'Search bill #, customer, mobile...',
-                'బిల్ నం, కస్టమర్, మొబైల్ వెతకండి...',
+                'Search barcode, customer, mobile...',
+                'బార్‌కోడ్, కస్టమర్, మొబైల్ వెతకండి...',
               )}
-              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+              className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
             />
           </div>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-            className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
           >
-            <option value="all">{tr(lang, 'All Payments', 'అన్ని చెల్లింపులు')}</option>
-            <option value="paid">{translateStatus('paid', lang)}</option>
-            <option value="partial">{translateStatus('partial', lang)}</option>
-            <option value="pending">{translateStatus('pending', lang)}</option>
-          </select>
+            <Camera className="w-4 h-4" />
+            {tr(lang, 'Scan Barcode', 'బార్‌కోడ్ స్కాన్')}
+          </button>
         </div>
+
+        {/* All Bills | Staff Bills | My Bills */}
+        {showBillsSection && (
+          <>
+            <div className="rounded-xl bg-[#F4EFE8] dark:bg-slate-800 p-1 grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: 'all', label: tr(lang, 'All Bills', 'అన్ని బిల్లులు') },
+                  { id: 'staff', label: tr(lang, 'Staff Bills', 'సిబ్బంది బిల్లులు') },
+                  { id: 'mine', label: tr(lang, 'My Bills', 'నా బిల్లులు') },
+                ] as const
+              ).map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => setOwnershipFilter(o.id)}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    ownershipFilter === o.id
+                      ? 'bg-[#0A2240] text-white dark:bg-cyan-500 dark:text-slate-950 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Secondary Lifecycle & Payment Status Pills */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    { id: 'active', label: `${tr(lang, 'Active', 'యాక్టివ్')} (${activeBillsCount})` },
+                    {
+                      id: 'cancelled',
+                      label: `${tr(lang, 'Cancelled', 'రద్దు')} (${cancelledCount})`,
+                    },
+                    { id: 'trash', label: `${tr(lang, 'Trash', 'ట్రాష్')} (${trashCount})` },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setLifecycleTab(t.id)}
+                    className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                      lifecycleTab === t.id
+                        ? 'bg-[#0A2240]/10 text-[#0A2240] dark:bg-cyan-500/20 dark:text-cyan-300 border border-[#0A2240]/20 dark:border-cyan-500/30'
+                        : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
+              >
+                <option value="all">{tr(lang, 'All Payments', 'అన్ని చెల్లింపులు')}</option>
+                <option value="paid">{translateStatus('paid', lang)}</option>
+                <option value="partial">{translateStatus('partial', lang)}</option>
+                <option value="pending">{translateStatus('pending', lang)}</option>
+              </select>
+            </div>
+          </>
+        )}
       </div>
 
-      {/* Bills Table */}
-      <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs sm:text-sm">
-            <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-left text-slate-500">
-              <tr>
-                <th className="py-3 px-4">{tr(lang, 'Bill # & Date', 'బిల్ నం & తేదీ')}</th>
-                <th className="py-3 px-4">{tr(lang, 'Customer', 'కస్టమర్')}</th>
-                <th className="py-3 px-4 text-right">{tr(lang, 'Total', 'మొత్తం')}</th>
-                <th className="py-3 px-4 text-right">{tr(lang, 'Paid', 'చెల్లించినది')}</th>
-                <th className="py-3 px-4 text-right">{tr(lang, 'Due', 'బాకీ')}</th>
-                <th className="py-3 px-4">{tr(lang, 'Status', 'స్థితి')}</th>
-                <th className="py-3 px-4 text-right">{tr(lang, 'Actions', 'చర్యలు')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredBills.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center text-sm text-slate-500">
-                    {tr(lang, 'No matching bills found.', 'సరిపోయే బిల్లులు కనుగొనబడలేదు.')}
-                  </td>
-                </tr>
-              ) : (
-                filteredBills.map((b) => {
-                  const isPaidFull = b.billStatus === 'active' && b.pendingBalance <= 0;
-                  const isDueActive = b.billStatus === 'active' && b.pendingBalance > 0;
-                  return (
-                    <tr
-                      key={b.id}
-                      onClick={() => {
-                        setSelectedBillId(b.id);
-                        setPayAmount(String(b.pendingBalance || ''));
-                      }}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
-                    >
-                      <td className="py-3 px-4">
-                        <span className="font-mono-num font-bold text-[#0A2240] dark:text-white">
-                          {b.billNumber}
-                        </span>
-                        <span className="block text-[11px] text-slate-400">
-                          {formatDateTime(b.createdAt)}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4">
-                        <p className="font-semibold text-slate-800 dark:text-slate-200">
-                          {resolveCustomerName(b.customerName, lang)}
-                        </p>
-                        {b.customerMobile && (
-                          <p className="text-[11px] text-slate-400">{b.customerMobile}</p>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-num font-bold">
-                        {formatCurrency(b.grandTotal)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-num text-emerald-600 dark:text-emerald-400">
-                        {formatCurrency(b.amountPaid)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-num text-rose-600 dark:text-rose-400">
-                        {formatCurrency(b.pendingBalance)}
-                      </td>
-                      <td className="py-3 px-4">
-                        {isPaidFull ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                            <CheckCircle className="w-3 h-3" />
-                            {tr(lang, 'PAID', 'చెల్లించబడింది')}
-                          </span>
-                        ) : (
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                              b.billStatus !== 'active'
-                                ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                                : b.paymentStatus === 'partial'
-                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
-                                : 'bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
-                            }`}
-                          >
-                            {translateStatus(
-                              b.billStatus !== 'active' ? b.billStatus : b.paymentStatus,
-                              lang,
-                            )}
-                          </span>
-                        )}
-                      </td>
-                      <td
-                        className="py-3 px-4 text-right"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="inline-flex items-center gap-1">
-                          {isDueActive && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedBillId(b.id);
-                                  setPayAmount(String(b.pendingBalance || ''));
-                                }}
-                                title={tr(lang, 'View Due QR Scanner', 'బాకీ QR స్కానర్ చూడండి')}
-                                className="px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <QrCode className="w-3 h-3" />
-                                QR
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void recordPayment(b.id, b.pendingBalance, 'UPI')}
-                                title={tr(lang, 'Mark Received via UPI', 'UPI ద్వారా అందినట్లు నమోదు')}
-                                className="px-2 py-1 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <CheckCircle className="w-3 h-3" />
-                                {tr(lang, 'Paid UPI', 'UPI అందింది')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void recordPayment(b.id, b.pendingBalance, 'Cash')}
-                                title={tr(lang, 'Mark Received via Cash', 'నగదు అందినట్లు నమోదు')}
-                                className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <CheckCircle className="w-3 h-3" />
-                                {tr(lang, 'Cash', 'నగదు')}
-                              </button>
-                            </>
+      {/* Multi-select Bulk Actions Bar */}
+      {selectedIds.size > 0 && (
+        <div className="rounded-2xl bg-[#0A2240] text-white p-3 shadow-lg flex flex-wrap items-center justify-between gap-2 sticky top-16 z-20">
+          <span className="text-xs font-bold">
+            {selectedIds.size} {tr(lang, 'selected', 'ఎంచుకోబడ్డాయి')}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => void handleBulkMarkPaid('Cash')}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+            >
+              {tr(lang, 'Mark Paid (Cash)', 'నగదు అందింది')}
+            </button>
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => void handleBulkMarkPaid('UPI')}
+              className="px-2.5 py-1 rounded-lg bg-cyan-500 text-slate-950 text-[11px] font-bold cursor-pointer"
+            >
+              {tr(lang, 'Mark Paid (UPI)', 'UPI అందింది')}
+            </button>
+            {isAdmin && lifecycleTab !== 'trash' && (
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => void handleBulkTrash()}
+                className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
+              >
+                {tr(lang, 'Delete Selected', 'తొలగించు')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="px-2.5 py-1 rounded-lg bg-white/15 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              {tr(lang, 'Clear', 'రద్దు')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bills History Container */}
+      {showBillsSection && (
+        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 p-3.5 sm:p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+              <h3 className="font-bold text-sm text-[#0A2240] dark:text-white font-display">
+                {tr(lang, 'Bills History', 'బిల్లుల చరిత్ర')} ({filteredBills.length})
+              </h3>
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {tr(lang, 'Long-press any bill to select', 'ఎంచుకోవడానికి బిల్‌ను నొక్కి ఉంచండి')}
+            </span>
+          </div>
+
+          {filteredBills.length === 0 ? (
+            <div className="py-10 text-center text-sm text-slate-500">
+              {tr(lang, 'No matching bills found.', 'సరిపోయే బిల్లులు కనుగొనబడలేదు.')}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredBills.map((b) => {
+                const isPaidFull =
+                  b.billStatus === 'active' &&
+                  (b.paymentStatus === 'paid' || Number(b.pendingBalance || 0) <= 0.01);
+                const isDueActive = b.billStatus === 'active' && !isPaidFull;
+                const isSelected = selectedIds.has(b.id);
+                const verifyLabel = b.verificationBarcode || b.billNumber;
+                const itemsLine = resolveItemsLine(b);
+
+                return (
+                  <div
+                    key={b.id}
+                    onPointerDown={() => handleCardPointerDown(b.id)}
+                    onPointerUp={clearLongPress}
+                    onPointerLeave={clearLongPress}
+                    onPointerCancel={clearLongPress}
+                    onClick={() => {
+                      if (longPressTriggeredRef.current) return;
+                      if (selectedIds.size > 0) {
+                        toggleSelectBill(b.id);
+                      } else {
+                        onPrintReceipt(b);
+                      }
+                    }}
+                    className={`rounded-2xl border p-3.5 sm:p-4 space-y-2.5 transition cursor-pointer ${
+                      isSelected
+                        ? 'border-cyan-500 ring-2 ring-cyan-500/40 bg-cyan-50/40 dark:bg-cyan-950/20'
+                        : 'border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    {/* Top Line: Barcode / Bill # + Status Badge + Price & Due */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {selectedIds.size > 0 && (
+                            <span className="text-[#0A2240] dark:text-cyan-400">
+                              {isSelected ? (
+                                <CheckSquare className="w-4 h-4" />
+                              ) : (
+                                <Square className="w-4 h-4 text-slate-400" />
+                              )}
+                            </span>
                           )}
+                          <Barcode className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                          <span className="font-mono-num font-extrabold text-xs sm:text-sm text-[#0A2240] dark:text-white tracking-wide truncate">
+                            {verifyLabel}
+                          </span>
+                          {isPaidFull ? (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                              {tr(lang, 'PAID', 'చెల్లించబడింది')}
+                            </span>
+                          ) : b.billStatus !== 'active' ? (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                              {translateStatus(b.billStatus, lang)}
+                            </span>
+                          ) : b.paymentStatus === 'partial' ? (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                              {tr(lang, 'PARTIAL', 'పాక్షికం')}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-amber-100 text-amber-800 dark:bg-rose-950/50 dark:text-rose-300">
+                              {tr(lang, 'PENDING', 'బాకీ')}
+                            </span>
+                          )}
+                        </div>
+                        {b.verificationBarcode && b.verificationBarcode !== b.billNumber && (
+                          <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                            {b.billNumber}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <p className="font-mono-num font-extrabold text-sm sm:text-base text-[#0A2240] dark:text-white">
+                          {formatCurrency(b.grandTotal)}
+                        </p>
+                        {isDueActive && (
+                          <p className="text-xs font-bold font-mono-num text-rose-600 dark:text-rose-400">
+                            {tr(lang, 'Due', 'బాకీ')} {formatCurrency(b.pendingBalance)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Customer & Items */}
+                    <div className="space-y-0.5">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                        {resolveCustomerName(b.customerName, lang)}
+                        {b.customerMobile && (
+                          <span className="font-mono-num font-medium text-slate-500 dark:text-slate-400">
+                            {' '}
+                            · {b.customerMobile}
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-1">
+                        {itemsLine}
+                      </p>
+                    </div>
+
+                    {/* Date & Creator */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>{formatDateTime(b.createdAt)}</span>
+                      <span>
+                        {tr(lang, 'By:', 'ద్వారా:')}{' '}
+                        <strong className="text-slate-700 dark:text-slate-200 font-semibold">
+                          {b.createdByName}
+                        </strong>
+                      </span>
+                    </div>
+
+                    {/* Action Buttons matching mobile History design */}
+                    <div
+                      className="flex flex-wrap items-center gap-2 pt-1"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {!b.isDeleted && (
+                        <>
                           <button
                             type="button"
                             onClick={() => onPrintReceipt(b)}
-                            title={tr(lang, 'Print Thermal / Receipt', 'థర్మల్ రసీదు ప్రింట్')}
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
                           >
-                            <Printer className="w-3.5 h-3.5" />
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            {tr(lang, 'WhatsApp', 'వాట్సాప్')}
                           </button>
+
                           <button
                             type="button"
-                            onClick={() =>
-                              generateInvoicePdf(
-                                b,
-                                billItems.filter((i) => i.billId === b.id),
-                                business,
-                                businessSettings,
-                                lang,
-                                products,
-                                upiSettings,
-                              )
-                            }
-                            title={tr(lang, 'Download A4 PDF', 'A4 PDF డౌన్‌లోడ్')}
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <FileDown className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleWhatsAppShare(b)}
-                            title={tr(lang, 'Share on WhatsApp', 'వాట్సాప్‌లో పంపండి')}
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
+                            onClick={() => onPrintReceipt(b)}
+                            className="px-3 py-1.5 rounded-xl bg-[#0A2240] hover:bg-[#1D4ED8] dark:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
                           >
                             <Share2 className="w-3.5 h-3.5" />
+                            {tr(lang, 'Share / Receipt', 'షేర్ / రసీదు')}
                           </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
 
-      {/* Selected Bill Detail Modal */}
+                          {b.billStatus === 'active' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleEditAction(b)}
+                              className="px-3 py-1.5 rounded-xl bg-[#1E293B] hover:bg-slate-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              {tr(lang, 'Edit Bill', 'బిల్ సవరణ')}
+                            </button>
+                          )}
+
+                          {isDueActive && (
+                            <button
+                              type="button"
+                              onClick={() => openPayModal(b)}
+                              className="px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-emerald-100 cursor-pointer"
+                            >
+                              <Wallet className="w-3.5 h-3.5" />
+                              {tr(lang, 'Pay', 'చెల్లించు')}
+                            </button>
+                          )}
+
+                          {b.billStatus === 'active' && (isAdmin || userAccount?.canCancelBills) && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmCancelBill(b)}
+                              className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              {tr(lang, 'Cancel', 'రద్దు')}
+                            </button>
+                          )}
+
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteBill(b)}
+                              className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-rose-100 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {tr(lang, 'Delete', 'తొలగించు')}
+                            </button>
+                          )}
+                        </>
+                      )}
+
+                      {b.isDeleted && isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={async () => {
+                              setActionBusy(true);
+                              try {
+                                await restoreBill(b.id);
+                              } catch (err) {
+                                pushToast({
+                                  type: 'error',
+                                  title: tr(lang, 'Restore failed', 'పునరుద్ధరణ విఫలమైంది'),
+                                  message: err instanceof Error ? err.message : String(err),
+                                });
+                              } finally {
+                                setActionBusy(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            {tr(lang, 'Restore', 'పునరుద్ధరించు')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={async () => {
+                              setActionBusy(true);
+                              try {
+                                await purgeBill(b.id);
+                                if (selectedBillId === b.id) setSelectedBillId(null);
+                              } catch (err) {
+                                pushToast({
+                                  type: 'error',
+                                  title: tr(lang, 'Delete failed', 'తొలగింపు విఫలమైంది'),
+                                  message: err instanceof Error ? err.message : String(err),
+                                });
+                              } finally {
+                                setActionBusy(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {tr(lang, 'Delete Forever', 'శాశ్వతంగా తొలగించు')}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Labour History Section */}
+      {showLabourSection && (
+        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900 p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <HardHat className="w-4 h-4 text-[#0A2240] dark:text-cyan-400" />
+              <h3 className="font-bold text-sm text-[#0A2240] dark:text-white font-display">
+                {tr(lang, 'Labour History', 'లేబర్ చరిత్ర')} ({filteredLabour.length})
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAddLabour((v) => !v)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold cursor-pointer"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              {showAddLabour ? tr(lang, 'Close', 'మూయి') : tr(lang, 'Add Labour', 'లేబర్ జోడించు')}
+            </button>
+          </div>
+
+          {showAddLabour && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!workerName.trim() || !workDone.trim() || Number(wageAmount) <= 0) return;
+                await upsertLabourWork({
+                  workerName: workerName.trim(),
+                  workDone: workDone.trim(),
+                  workDate,
+                  wageAmount: Number(wageAmount),
+                  paymentMethod: wageMethod,
+                });
+                setWorkerName('');
+                setWorkDone('');
+                setWageAmount('');
+                setShowAddLabour(false);
+              }}
+              className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"
+            >
+              <input
+                type="text"
+                required
+                value={workerName}
+                onChange={(e) => setWorkerName(e.target.value)}
+                placeholder={tr(lang, 'Worker Name *', 'కార్మికుని పేరు *')}
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+              <input
+                type="text"
+                required
+                value={workDone}
+                onChange={(e) => setWorkDone(e.target.value)}
+                placeholder={tr(lang, 'Work Done *', 'చేసిన పని *')}
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+              <input
+                type="date"
+                required
+                value={workDate}
+                onChange={(e) => setWorkDate(e.target.value)}
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={wageAmount}
+                  onChange={(e) => setWageAmount(e.target.value)}
+                  placeholder={tr(lang, 'Wage ₹ *', 'కూలి ₹ *')}
+                  className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num"
+                />
+                <select
+                  value={wageMethod}
+                  onChange={(e) => setWageMethod(e.target.value as typeof wageMethod)}
+                  className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="Cash">{translatePaymentMethod('Cash', lang)}</option>
+                  <option value="UPI">{translatePaymentMethod('UPI', lang)}</option>
+                  <option value="Bank Transfer">{translatePaymentMethod('Bank Transfer', lang)}</option>
+                  <option value="Unpaid">{translatePaymentMethod('Unpaid', lang)}</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                className="sm:col-span-2 py-2 rounded-lg bg-emerald-600 text-white font-bold cursor-pointer"
+              >
+                {tr(lang, 'Save Labour Entry', 'లేబర్ నమోదు సేవ్ చేయండి')}
+              </button>
+            </form>
+          )}
+
+          {filteredLabour.length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-6">
+              {tr(lang, 'No labour records found.', 'లేబర్ రికార్డులు లేవు.')}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {filteredLabour.map((lw) => (
+                <div
+                  key={lw.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-900 dark:text-white truncate">
+                      {lw.workerName}
+                    </p>
+                    <p className="text-slate-600 dark:text-slate-400 truncate">{lw.workDone}</p>
+                    <p className="text-[11px] text-slate-400">
+                      {lw.workDate} · {translatePaymentMethod(lw.paymentMethod, lang)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono-num font-bold text-sm text-[#0A2240] dark:text-cyan-400">
+                      {formatCurrency(lw.wageAmount)}
+                    </span>
+                    {(isAdmin || lw.recordedByUid === userAccount?.uid) && (
+                      <button
+                        type="button"
+                        onClick={() => void deleteLabourWork(lw.id)}
+                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer"
+                        title={tr(lang, 'Delete', 'తొలగించు')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Income & Expense History Section */}
+      {showCashbookSection && (
+        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900 p-4 shadow-xs space-y-3">
+          <div className="flex items-center gap-2">
+            <Wallet className="w-4 h-4 text-[#0A2240] dark:text-cyan-400" />
+            <h3 className="font-bold text-sm text-[#0A2240] dark:text-white font-display">
+              {tr(lang, 'Income & Expense History', 'ఆదాయం & ఖర్చుల చరిత్ర')} ({filteredCashbook.length})
+            </h3>
+          </div>
+
+          {filteredCashbook.length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-6">
+              {tr(lang, 'No income or expense entries yet.', 'ఇంకా ఆదాయం / ఖర్చుల నమోదులు లేవు.')}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {filteredCashbook.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          entry.type === 'income'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-rose-100 text-rose-700'
+                        }`}
+                      >
+                        {entry.type === 'income'
+                          ? tr(lang, 'Income', 'ఆదాయం')
+                          : tr(lang, 'Expense', 'ఖర్చు')}
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white truncate">
+                        {entry.title}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {entry.entryDate} · {entry.category || '—'} ·{' '}
+                      {translatePaymentMethod(entry.paymentMethod, lang)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`font-mono-num font-bold text-sm ${
+                        entry.type === 'income' ? 'text-emerald-600' : 'text-rose-600'
+                      }`}
+                    >
+                      {entry.type === 'income' ? '+' : '-'}
+                      {formatCurrency(entry.amount)}
+                    </span>
+                    {(isAdmin || entry.recordedByUid === userAccount?.uid) && (
+                      <button
+                        type="button"
+                        onClick={() => void deleteShopEntry(entry.id)}
+                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer"
+                        title={tr(lang, 'Delete', 'తొలగించు')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Selected Bill Detail / Due Payment / Mark as Paid Modal */}
       {selectedBill && (
         <div className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="max-w-2xl w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-5 my-auto">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="max-w-2xl w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-2xl space-y-4 my-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3.5">
               <div>
-                <h3 className="text-lg font-bold text-[#0A2240] dark:text-white font-display">
+                <h3 className="text-base sm:text-lg font-bold text-[#0A2240] dark:text-white font-display">
                   {selectedBill.billNumber} — {resolveCustomerName(selectedBill.customerName, lang)}
                 </h3>
                 <p className="text-xs text-slate-500">
@@ -515,7 +1134,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
               </button>
             </div>
 
-            <div className="space-y-1.5 text-xs">
+            <div className="space-y-1.5 text-xs max-h-48 overflow-y-auto">
               {selectedItems.map((it) => (
                 <div
                   key={it.id}
@@ -539,14 +1158,14 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
               ))}
             </div>
 
-            {/* Paid Banner OR Due QR Scanner + Payment Collector */}
-            {selectedBill.billStatus === 'active' && selectedBill.pendingBalance <= 0 && (
+            {/* Paid Banner OR Due QR Scanner + Mark as Paid */}
+            {selectedBillIsPaid && (
               <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 text-emerald-700 dark:text-emerald-300">
                   <CheckCircle className="w-6 h-6 shrink-0" />
                   <div>
                     <p className="text-sm font-extrabold uppercase tracking-wide">
-                      {tr(lang, 'PAID IN FULL', 'పూర్తిగా చెల్లించబడింది')}
+                      {tr(lang, 'AMOUNT PAID IN FULL', 'పూర్తిగా చెల్లించబడింది')}
                     </p>
                     <p className="text-xs">
                       {formatCurrency(selectedBill.amountPaid)} ·{' '}
@@ -560,7 +1179,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
               </div>
             )}
 
-            {selectedBill.billStatus === 'active' && selectedBill.pendingBalance > 0 && (
+            {selectedBillIsDue && (
               <div className="space-y-3">
                 {/* Due UPI QR Scanner */}
                 <div className="p-4 rounded-xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/50 flex flex-col sm:flex-row items-center gap-4">
@@ -579,30 +1198,17 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                     <p className="text-xl font-extrabold font-mono-num text-[#0A2240] dark:text-white">
                       {formatCurrency(selectedBill.pendingBalance)}
                     </p>
-                    {upiSettings?.upiId ? (
-                      <p className="text-[11px] font-mono text-slate-500">
-                        UPI ID: {upiSettings.upiId}
-                      </p>
-                    ) : (
-                      <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                        {tr(
-                          lang,
-                          'Tip: Add your UPI ID under Settings → UPI QR Management so customer links open PhonePe / GPay directly.',
-                          'సూచన: కస్టమర్ లింక్ నేరుగా PhonePe / GPay తెరవడానికి సెట్టింగ్స్ → యూపీఐ QR లో మీ UPI ID నమోదు చేయండి.',
-                        )}
-                      </p>
-                    )}
                     <p className="text-[11px] text-slate-500">
                       {tr(
                         lang,
-                        'Customer can scan this QR or pay from the shared bill link. Mark paid below once received.',
-                        'కస్టమర్ ఈ QR స్కాన్ చేసి లేదా షేర్ చేసిన బిల్ లింక్ ద్వారా చెల్లించవచ్చు. అందిన తర్వాత క్రింద నమోదు చేయండి.',
+                        'Once customer pays, mark as paid below — the shared link updates from QR to Amount Paid automatically.',
+                        'కస్టమర్ చెల్లించిన తర్వాత క్రింద మార్క్ చేయండి — షేర్ చేసిన లింక్‌లో QR స్థానంలో చెల్లించిన మొత్తం ఆటోమేటిక్‌గా వస్తుంది.',
                       )}
                     </p>
                     <div className="flex flex-wrap justify-center sm:justify-start gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={() => void handleWhatsAppShare(selectedBill)}
+                        onClick={() => onPrintReceipt(selectedBill)}
                         className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Share2 className="w-3 h-3" />
@@ -620,31 +1226,33 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                   </div>
                 </div>
 
-                {/* Owner Payment Entry */}
+                {/* Mark as Paid Entry */}
                 <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
                       <IndianRupee className="w-3.5 h-3.5" />
-                      {tr(lang, 'Record Payment (Auto-Updates Link to Paid)', 'చెల్లింపు నమోదు (లింక్ ఆటోమేటిక్‌గా PAID అవుతుంది)')}
+                      {tr(lang, 'Mark as Paid (Auto-Updates Customer Link)', 'చెల్లింపు నమోదు (లింక్ ఆటోమేటిక్‌గా PAID అవుతుంది)')}
                     </p>
                     <div className="flex gap-1.5">
                       <button
                         type="button"
+                        disabled={actionBusy}
                         onClick={() =>
-                          void recordPayment(selectedBill.id, selectedBill.pendingBalance, 'Cash')
+                          void handleMarkBillPaid(selectedBill.id, selectedBill.pendingBalance, 'Cash')
                         }
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer hover:bg-emerald-700"
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer hover:bg-emerald-700 disabled:opacity-50"
                       >
-                        ✓ {tr(lang, 'Full Paid (Cash)', 'పూర్తి నగదు')}
+                        ✓ {tr(lang, 'Mark Paid (Cash)', 'నగదు అందింది')}
                       </button>
                       <button
                         type="button"
+                        disabled={actionBusy}
                         onClick={() =>
-                          void recordPayment(selectedBill.id, selectedBill.pendingBalance, 'UPI')
+                          void handleMarkBillPaid(selectedBill.id, selectedBill.pendingBalance, 'UPI')
                         }
-                        className="px-2.5 py-1 rounded-lg bg-[#1D4ED8] text-white text-[11px] font-bold cursor-pointer hover:bg-blue-700"
+                        className="px-3 py-1.5 rounded-lg bg-[#1D4ED8] text-white text-[11px] font-bold cursor-pointer hover:bg-blue-700 disabled:opacity-50"
                       >
-                        ✓ {tr(lang, 'Full Paid (UPI)', 'పూర్తి UPI')}
+                        ✓ {tr(lang, 'Mark Paid (UPI)', 'UPI అందింది')}
                       </button>
                     </div>
                   </div>
@@ -672,32 +1280,52 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                     </select>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await recordPayment(
+                      disabled={actionBusy}
+                      onClick={() =>
+                        void handleMarkBillPaid(
                           selectedBill.id,
                           Number(payAmount || selectedBill.pendingBalance),
                           payMethod,
-                        );
-                      }}
-                      className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 hover:bg-emerald-700 cursor-pointer"
+                        )
+                      }
+                      className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                     >
                       <CheckCircle className="w-3.5 h-3.5" />
-                      {tr(lang, 'Record Payment', 'చెల్లింపు నమోదు చేయండి')}
+                      {tr(lang, 'Confirm Payment', 'చెల్లింపు నిర్ధారించు')}
                     </button>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Action Buttons */}
+            {/* Modal Footer Actions */}
             <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() =>
+                  generateInvoicePdf(
+                    selectedBill,
+                    selectedItems,
+                    business,
+                    businessSettings,
+                    lang,
+                    products,
+                    upiSettings,
+                  )
+                }
+                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                {tr(lang, 'A4 PDF', 'A4 PDF')}
+              </button>
+
               <button
                 type="button"
                 onClick={() => void handleCopyLink(selectedBill)}
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" />
-                {tr(lang, 'Copy Portal Link', 'ఇన్‌వాయిస్ లింక్ కాపీ')}
+                {tr(lang, 'Copy Link', 'లింక్ కాపీ')}
               </button>
 
               {isAdmin && (
@@ -710,8 +1338,8 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                 >
                   <Link2Off className="w-3.5 h-3.5" />
                   {selectedBill.publicLinkRevoked
-                    ? tr(lang, 'Restore Portal Link', 'లింక్ పునరుద్ధరించు')
-                    : tr(lang, 'Revoke Portal Link', 'లింక్ రద్దు చేయి')}
+                    ? tr(lang, 'Restore Link', 'లింక్ పునరుద్ధరించు')
+                    : tr(lang, 'Revoke Link', 'లింక్ రద్దు')}
                 </button>
               )}
 
@@ -731,20 +1359,6 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                       : tr(lang, 'Request Edit Approval', 'సవరణ అనుమతి కోరండి')}
                   </button>
 
-                  {(isAdmin || userAccount?.canCancelBills) && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await cancelBill(selectedBill.id, cancelReason || 'Cancelled in Bills');
-                        setSelectedBillId(null);
-                      }}
-                      className="px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 text-rose-600 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Ban className="w-3.5 h-3.5" />
-                      {tr(lang, 'Cancel Bill & Restore Stock', 'బిల్ రద్దు & స్టాక్ వాపసు')}
-                    </button>
-                  )}
-
                   {isAdmin && selectedBill.amountPaid > 0 && (
                     <button
                       type="button"
@@ -755,7 +1369,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                       className="px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-400 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      {tr(lang, 'Issue Full Refund', 'పూర్తి రీఫండ్')}
+                      {tr(lang, 'Refund', 'రీఫండ్')}
                     </button>
                   )}
                 </>
@@ -764,58 +1378,278 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
               {isAdmin && !selectedBill.isDeleted && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    await softDeleteBill(selectedBill.id);
+                  onClick={() => {
+                    setConfirmDeleteBill(selectedBill);
                     setSelectedBillId(null);
                   }}
-                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer ml-auto"
+                  className="px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-800 text-rose-600 text-xs font-semibold flex items-center gap-1.5 cursor-pointer ml-auto"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  {tr(lang, 'Move to Trash', 'ట్రాష్‌కు తరలించు')}
+                  {tr(lang, 'Delete Bill', 'బిల్ తొలగించు')}
                 </button>
               )}
-
-              {isAdmin && selectedBill.isDeleted && (
-                <>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await restoreBill(selectedBill.id);
-                      setSelectedBillId(null);
-                    }}
-                    className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    {tr(lang, 'Restore Bill', 'బిల్ పునరుద్ధరించు')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await purgeBill(selectedBill.id);
-                      setSelectedBillId(null);
-                    }}
-                    className="px-3 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    {tr(lang, 'Delete Permanently', 'శాశ్వతంగా తొలగించు')}
-                  </button>
-                </>
-              )}
             </div>
-
-            {selectedBill.billStatus === 'active' &&
-              (isAdmin || userAccount?.canCancelBills) && (
-                <input
-                  type="text"
-                  value={cancelReason}
-                  onChange={(e) => setCancelReason(e.target.value)}
-                  placeholder={tr(lang, 'Optional cancellation reason...', 'రద్దు కారణం (ఐచ్ఛికం)...')}
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-                />
-              )}
           </div>
         </div>
       )}
+
+      {/* Clean Focused Record Payment Modal */}
+      {payModalBill && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE2D7] dark:border-slate-800 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#EAE2D7] dark:border-slate-800 flex items-center justify-between gap-3">
+              <h3 className="text-base font-bold text-[#0A2240] dark:text-white font-display truncate">
+                {tr(lang, 'Record Payment', 'చెల్లింపు నమోదు')} ·{' '}
+                {payModalBill.verificationBarcode || payModalBill.billNumber}
+              </h3>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setPayModalBill(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl bg-[#FAF7F2] dark:bg-slate-800/70 border border-[#EAE2D7] dark:border-slate-700 px-4 py-3 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {tr(lang, 'Pending Balance', 'బాకీ మొత్తం')}
+                </span>
+                <span className="text-lg font-extrabold font-mono-num text-rose-600 dark:text-rose-400">
+                  {formatCurrency(payModalBill.pendingBalance)}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  {tr(lang, 'Amount (₹)', 'మొత్తం (₹)')}
+                </label>
+                <input
+                  type="number"
+                  min={0.01}
+                  step="any"
+                  max={payModalBill.pendingBalance}
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-num font-bold focus:outline-none focus:ring-2 focus:ring-[#0A2240]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  {tr(lang, 'Payment Method', 'చెల్లింపు విధానం')}
+                </label>
+                <select
+                  value={payMethod}
+                  onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0A2240]"
+                >
+                  <option value="Cash">{translatePaymentMethod('Cash', lang)}</option>
+                  <option value="UPI">{translatePaymentMethod('UPI', lang)}</option>
+                  <option value="Bank Transfer">
+                    {translatePaymentMethod('Bank Transfer', lang)}
+                  </option>
+                  <option value="Other">{translatePaymentMethod('Other', lang)}</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  {tr(lang, 'Payment Reference / Notes', 'చెల్లింపు రిఫరెన్స్ / గమనిక')}
+                </label>
+                <textarea
+                  rows={2}
+                  value={payNotes}
+                  onChange={(e) => setPayNotes(e.target.value)}
+                  placeholder={tr(lang, 'UTR / Ref / Notes (optional)', 'UTR / రిఫరెన్స్ / గమనిక (ఐచ్ఛికం)')}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-[#0A2240] resize-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => setPayModalBill(null)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {tr(lang, 'Cancel', 'రద్దు')}
+                </button>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={async () => {
+                    const ok = await handleMarkBillPaid(
+                      payModalBill.id,
+                      Number(payAmount || payModalBill.pendingBalance),
+                      payMethod,
+                      payNotes.trim() || undefined,
+                    );
+                    if (ok) {
+                      setPayModalBill(null);
+                      setPayNotes('');
+                    }
+                  }}
+                  className="px-5 py-2.5 rounded-xl bg-[#0A2240] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer shadow-sm"
+                >
+                  {actionBusy ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      {tr(lang, 'Saving...', 'సేవ్ అవుతోంది...')}
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      {tr(lang, 'Confirm Payment', 'చెల్లింపు నిర్ధారించు')}
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Bill Confirmation Modal */}
+      {confirmDeleteBill && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="max-w-sm w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white font-display">
+                {tr(lang, 'Delete Bill?', 'బిల్ తొలగించాలా?')}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                <strong>{confirmDeleteBill.billNumber}</strong> ·{' '}
+                {resolveCustomerName(confirmDeleteBill.customerName, lang)} (
+                {formatCurrency(confirmDeleteBill.grandTotal)})
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={async () => {
+                  setActionBusy(true);
+                  try {
+                    await softDeleteBill(confirmDeleteBill.id);
+                    if (selectedBillId === confirmDeleteBill.id) setSelectedBillId(null);
+                    setConfirmDeleteBill(null);
+                  } catch (err) {
+                    pushToast({
+                      type: 'error',
+                      title: tr(lang, 'Could not move bill to trash', 'బిల్ ట్రాష్‌కు తరలించబడలేదు'),
+                      message: err instanceof Error ? err.message : String(err),
+                    });
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+                className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {tr(lang, 'Move to Trash (Can Restore Later)', 'ట్రాష్‌కు తరలించు (తిరిగి పొందవచ్చు)')}
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={async () => {
+                  setActionBusy(true);
+                  try {
+                    await purgeBill(confirmDeleteBill.id);
+                    if (selectedBillId === confirmDeleteBill.id) setSelectedBillId(null);
+                    setConfirmDeleteBill(null);
+                  } catch (err) {
+                    pushToast({
+                      type: 'error',
+                      title: tr(lang, 'Could not delete bill', 'బిల్ తొలగించబడలేదు'),
+                      message: err instanceof Error ? err.message : String(err),
+                    });
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+                className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {tr(lang, 'Delete Permanently', 'శాశ్వతంగా తొలగించు')}
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setConfirmDeleteBill(null)}
+                className="w-full py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                {tr(lang, 'Cancel', 'వద్దు')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cancel Bill Confirmation Modal */}
+      {confirmCancelBill && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="max-w-sm w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-3">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white font-display">
+              {tr(lang, 'Cancel Bill & Restore Stock?', 'బిల్ రద్దు చేసి స్టాక్ వాపసు చేయాలా?')}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {confirmCancelBill.billNumber} · {formatCurrency(confirmCancelBill.grandTotal)}
+            </p>
+            <input
+              type="text"
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              placeholder={tr(lang, 'Reason (optional)...', 'రద్దు కారణం (ఐచ్ఛికం)...')}
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={async () => {
+                  setActionBusy(true);
+                  try {
+                    await cancelBill(
+                      confirmCancelBill.id,
+                      cancelReason || 'Cancelled from History',
+                    );
+                    setCancelReason('');
+                    setConfirmCancelBill(null);
+                  } catch (err) {
+                    pushToast({
+                      type: 'error',
+                      title: tr(lang, 'Could not cancel bill', 'బిల్ రద్దు కాలేదు'),
+                      message: err instanceof Error ? err.message : String(err),
+                    });
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {tr(lang, 'Confirm Cancel', 'రద్దు నిర్ధారించు')}
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setConfirmCancelBill(null)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                {tr(lang, 'Keep Bill', 'వద్దు')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Camera Barcode Scanner */}
+      <BarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScan={handleScanLookup}
+        title={tr(lang, 'Scan Slip / Product Barcode', 'స్లిప్ / వస్తువు బార్‌కోడ్ స్కాన్')}
+      />
     </div>
   );
 }

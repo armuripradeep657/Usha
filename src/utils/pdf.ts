@@ -1,7 +1,9 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import QRCode from 'qrcode';
+import { COMPANY_LOGO_URL } from '../constants/catalogSeed';
 import type { Bill, BillItem, Business, BusinessSettings, Product, UpiSetting } from '../types';
+import { drawCode128OnCanvas, generateCode128DataUrl } from './barcode';
 import { formatDateTime } from './format';
 import {
   COMPANY_NAME_TE,
@@ -17,6 +19,8 @@ import {
   translateStatus,
   translateVariant,
 } from './i18n';
+import { buildCustomerInvoiceUrl } from './publicUrl';
+import { buildUpiQrUri, normalizeUpiId } from './upi';
 
 function money(val: number | undefined, lang: AppLang = 'en'): string {
   const n = Number(val || 0);
@@ -51,26 +55,38 @@ function wrapTextLines(
 
 const TE_FONT = '"Noto Sans Telugu", "DM Sans", sans-serif';
 
+function isBillPaidFull(bill: Bill): boolean {
+  return bill.paymentStatus === 'paid' || Number(bill.pendingBalance || 0) <= 0.01;
+}
+
 async function buildBillQrDataUrl(
   bill: Bill,
-  business: Business | null,
+  _business: Business | null,
   upiSettings?: UpiSetting | null,
 ): Promise<{ dataUrl: string; isUpiDue: boolean; upiId?: string }> {
-  if (bill.pendingBalance > 0) {
-    if (upiSettings?.upiId?.trim()) {
-      const upiId = upiSettings.upiId.trim();
-      const pn = upiSettings.accountHolderName || business?.proprietor || 'Usha Cement Work';
-      const uri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(
-        pn,
-      )}&am=${bill.pendingBalance.toFixed(2)}&cu=INR&tn=${encodeURIComponent(bill.billNumber)}`;
-      const dataUrl = await QRCode.toDataURL(uri, { width: 220, margin: 1 });
-      return { dataUrl, isUpiDue: true, upiId };
+  const isDue = bill.billStatus === 'active' && !isBillPaidFull(bill);
+  if (isDue) {
+    if (upiSettings?.activeMode === 'uploaded' && upiSettings?.uploadedQrDataUrl) {
+      return { dataUrl: upiSettings.uploadedQrDataUrl, isUpiDue: true };
+    }
+    const cleanUpi = normalizeUpiId(upiSettings?.upiId);
+    if (cleanUpi) {
+      const uri = buildUpiQrUri({
+        upiId: cleanUpi,
+        amount: bill.pendingBalance,
+        note: `Bill ${bill.billNumber}`,
+      });
+      const dataUrl = await QRCode.toDataURL(uri, {
+        width: 240,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+      });
+      return { dataUrl, isUpiDue: true, upiId: cleanUpi };
     }
     if (upiSettings?.uploadedQrDataUrl) {
       return { dataUrl: upiSettings.uploadedQrDataUrl, isUpiDue: true };
     }
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const link = `${origin}/?invoice=${bill.publicToken}`;
+    const link = buildCustomerInvoiceUrl(bill.publicToken);
     const dataUrl = await QRCode.toDataURL(link, { width: 220, margin: 1 });
     return { dataUrl, isUpiDue: false };
   }
@@ -99,7 +115,10 @@ async function renderTeluguA4Invoice(
     await document.fonts.ready;
   }
 
-  const qrInfo = await buildBillQrDataUrl(bill, business, upiSettings);
+  const [qrInfo, logoImg] = await Promise.all([
+    buildBillQrDataUrl(bill, business, upiSettings),
+    loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+  ]);
   const qrImg = qrInfo.dataUrl ? await loadImage(qrInfo.dataUrl) : null;
 
   const W = 1240;
@@ -128,7 +147,6 @@ async function renderTeluguA4Invoice(
       qty: String(item.quantity),
       rate: money(item.unitPrice, 'te'),
       disc: money(item.discount, 'te'),
-      gst: `${item.taxRate}%`,
       total: money(item.lineTotal, 'te'),
       rowH: Math.max(48, descLines.length * 28 + 20),
     };
@@ -145,6 +163,15 @@ async function renderTeluguA4Invoice(
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, totalH);
+
+  // Centered Company Logo Watermark in background
+  if (logoImg) {
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    const wmSize = 520;
+    ctx.drawImage(logoImg, (W - wmSize) / 2, (totalH - wmSize) / 2 + 40, wmSize, wmSize);
+    ctx.restore();
+  }
 
   // Header
   ctx.fillStyle = '#0A2240';
@@ -165,16 +192,14 @@ async function renderTeluguA4Invoice(
 
   ctx.fillStyle = '#E2E8F0';
   ctx.font = `400 20px ${TE_FONT}`;
-  const contact = [business?.phone, business?.gstin ? `జీఎస్‌టీఐఎన్: ${business.gstin}` : '']
-    .filter(Boolean)
-    .join('  |  ');
+  const contact = business?.phone ? `ఫోన్: ${business.phone}` : '';
   if (contact) ctx.fillText(contact, padX, 148);
   if (bizAddr) ctx.fillText(bizAddr.slice(0, 80), padX, 178);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `700 34px ${TE_FONT}`;
-  ctx.fillText('ట్యాక్స్ ఇన్‌వాయిస్', W - padX, 74);
+  ctx.fillText('ఇన్‌వాయిస్ / రసీదు', W - padX, 74);
 
   ctx.font = `500 22px ${TE_FONT}`;
   ctx.fillText(`బిల్ నం: ${bill.billNumber}`, W - padX, 118);
@@ -214,10 +239,9 @@ async function renderTeluguA4Invoice(
   const colX = {
     idx: padX + 24,
     desc: padX + 68,
-    qty: padX + 540,
-    rate: padX + 675,
-    disc: padX + 810,
-    gst: padX + 915,
+    qty: padX + 600,
+    rate: padX + 755,
+    disc: padX + 900,
     total: padX + contentW - 18,
   };
 
@@ -231,7 +255,6 @@ async function renderTeluguA4Invoice(
   ctx.fillText('సంఖ్య', colX.qty, y + 32);
   ctx.fillText('ధర', colX.rate, y + 32);
   ctx.fillText('తగ్గింపు', colX.disc, y + 32);
-  ctx.fillText('జీఎస్‌టీ', colX.gst, y + 32);
   ctx.fillText('మొత్తం', colX.total, y + 32);
 
   y += 50;
@@ -261,7 +284,6 @@ async function renderTeluguA4Invoice(
     ctx.fillText(row.qty, colX.qty, y + 32);
     ctx.fillText(row.rate, colX.rate, y + 32);
     ctx.fillText(row.disc, colX.disc, y + 32);
-    ctx.fillText(row.gst, colX.gst, y + 32);
     ctx.font = `700 21px ${TE_FONT}`;
     ctx.fillText(row.total, colX.total, y + 32);
 
@@ -272,7 +294,7 @@ async function renderTeluguA4Invoice(
   y += 38;
   const blockTopY = y;
 
-  if (bill.pendingBalance <= 0) {
+  if (isBillPaidFull(bill)) {
     // Draw PAID Stamp on Left
     ctx.save();
     ctx.strokeStyle = '#059669';
@@ -286,7 +308,7 @@ async function renderTeluguA4Invoice(
     ctx.fillText('✓ చెల్లించబడింది (PAID)', padX + 170, blockTopY + 56);
     ctx.font = `600 20px ${TE_FONT}`;
     ctx.fillText(
-      `విధానం: ${translatePaymentMethod(bill.paymentMethod, 'te')}`,
+      `మొత్తం: ${money(bill.amountPaid || bill.grandTotal, 'te')} · ${translatePaymentMethod(bill.paymentMethod, 'te')}`,
       padX + 170,
       blockTopY + 92,
     );
@@ -305,15 +327,10 @@ async function renderTeluguA4Invoice(
     ctx.fillText('బాకీ చెల్లించడానికి స్కాన్ చేయండి', padX + 212, blockTopY + 56);
     ctx.fillStyle = '#0A2240';
     ctx.font = `800 28px ${TE_FONT}`;
-    ctx.fillText(`బాకీ: ${money(bill.pendingBalance, 'te')}`, padX + 212, blockTopY + 100);
-    if (qrInfo.upiId) {
-      ctx.fillStyle = '#475569';
-      ctx.font = `500 18px ${TE_FONT}`;
-      ctx.fillText(`UPI: ${qrInfo.upiId}`, padX + 212, blockTopY + 138);
-    }
+    ctx.fillText(`బాకీ: ${money(bill.pendingBalance, 'te')}`, padX + 212, blockTopY + 104);
     ctx.fillStyle = '#475569';
-    ctx.font = `400 17px ${TE_FONT}`;
-    ctx.fillText('PhonePe / GPay / ఏదైనా UPI యాప్', padX + 212, blockTopY + 172);
+    ctx.font = `500 18px ${TE_FONT}`;
+    ctx.fillText('PhonePe / GPay / ఏదైనా UPI యాప్', padX + 212, blockTopY + 152);
     ctx.restore();
   }
 
@@ -321,12 +338,6 @@ async function renderTeluguA4Invoice(
     ['సబ్‌టోటల్', money(bill.subtotal, 'te')],
     ['డిస్కౌంట్', `- ${money(bill.discountAmount, 'te')}`],
   ];
-  if (bill.gstType === 'CGST_SGST') {
-    summary.push(['సీజీఎస్టీ (CGST)', money(bill.cgstAmount, 'te')]);
-    summary.push(['ఎస్‌జీఎస్టీ (SGST)', money(bill.sgstAmount, 'te')]);
-  } else if (bill.gstType === 'IGST') {
-    summary.push(['ఐజీఎస్టీ (IGST)', money(bill.igstAmount, 'te')]);
-  }
   if ((bill.autoCharge || 0) > 0) {
     summary.push(['ఆటో / రవాణా ఛార్జ్', money(bill.autoCharge, 'te')]);
   }
@@ -361,10 +372,16 @@ async function renderTeluguA4Invoice(
     ctx.fillText(`గమనికలు: ${noteText}`, padX, bottomBlockY + 24);
   }
 
+  const verifyCode =
+    bill.verificationBarcode || `UCPUCW${bill.billNumber.replace(/\D/g, '') || '0001'}`;
+  drawCode128OnCanvas(ctx, verifyCode, padX, totalH - 160, 340, 82, {
+    textFont: '700 16px monospace',
+  });
+
   ctx.textAlign = 'center';
   ctx.fillStyle = '#0A2240';
   ctx.font = `700 22px ${TE_FONT}`;
-  ctx.fillText(resolveFooterMessage(settings?.footerMessage, 'te'), W / 2, totalH - 54);
+  ctx.fillText(resolveFooterMessage(settings?.footerMessage, 'te'), W / 2, totalH - 46);
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const totalPages = Math.ceil(totalH / pageH);
@@ -397,7 +414,10 @@ async function renderTeluguThermalPdf(
     await document.fonts.ready;
   }
 
-  const qrInfo = await buildBillQrDataUrl(bill, business, upiSettings);
+  const [qrInfo, logoImg] = await Promise.all([
+    buildBillQrDataUrl(bill, business, upiSettings),
+    loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+  ]);
   const qrImg = qrInfo.dataUrl ? await loadImage(qrInfo.dataUrl) : null;
 
   const widthMm = settings?.paperWidth === '58mm' ? 58 : 80;
@@ -428,13 +448,13 @@ async function renderTeluguThermalPdf(
 
   const extraLines =
     (bill.discountAmount > 0 ? 1 : 0) +
-    (bill.totalTax > 0 ? 1 : 0) +
     ((bill.autoCharge || 0) > 0 ? 1 : 0) +
     (bill.pendingBalance > 0 ? 1 : 0);
 
+  const paidFull = isBillPaidFull(bill);
   const itemsPx = wrappedItems.reduce((s, it) => s + it.titleLines.length * 28 + 38, 0);
-  const qrBlockPx = bill.pendingBalance <= 0 ? 80 : qrImg ? 260 : 60;
-  const H = 430 + itemsPx + extraLines * 32 + qrBlockPx + 110;
+  const qrBlockPx = paidFull ? 80 : qrImg ? 260 : 60;
+  const H = 430 + itemsPx + extraLines * 32 + qrBlockPx + 215;
 
   const canvas = document.createElement('canvas');
   canvas.width = W;
@@ -444,6 +464,14 @@ async function renderTeluguThermalPdf(
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, H);
+
+  if (logoImg) {
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    const wmSize = Math.round(W * 0.58);
+    ctx.drawImage(logoImg, (W - wmSize) / 2, (H - wmSize) / 2, wmSize, wmSize);
+    ctx.restore();
+  }
 
   const cx = W / 2;
   let y = 42;
@@ -458,10 +486,6 @@ async function renderTeluguThermalPdf(
   y += 26;
   if (business?.phone) {
     ctx.fillText(`ఫోన్: ${business.phone}`, cx, y);
-    y += 26;
-  }
-  if (business?.gstin) {
-    ctx.fillText(`జీఎస్‌టీఐఎన్: ${business.gstin}`, cx, y);
     y += 26;
   }
 
@@ -516,7 +540,6 @@ async function renderTeluguThermalPdf(
 
   row('సబ్‌టోటల్', `₹${bill.subtotal.toFixed(2)}`);
   if (bill.discountAmount > 0) row('డిస్కౌంట్', `-₹${bill.discountAmount.toFixed(2)}`);
-  if (bill.totalTax > 0) row('జీఎస్‌టీ', `₹${bill.totalTax.toFixed(2)}`);
   if ((bill.autoCharge || 0) > 0) row('రవాణా ఛార్జ్', `₹${(bill.autoCharge || 0).toFixed(2)}`);
   y += 4;
   row('మొత్తం బిల్', `₹${bill.grandTotal.toFixed(2)}`, true);
@@ -524,10 +547,10 @@ async function renderTeluguThermalPdf(
     `చెల్లించినది (${translatePaymentMethod(bill.paymentMethod, 'te')})`,
     `₹${bill.amountPaid.toFixed(2)}`,
   );
-  if (bill.pendingBalance > 0) row('బాకీ మొత్తం', `₹${bill.pendingBalance.toFixed(2)}`, true);
+  if (!paidFull) row('బాకీ మొత్తం', `₹${bill.pendingBalance.toFixed(2)}`, true);
 
   y += 10;
-  if (bill.pendingBalance <= 0) {
+  if (paidFull) {
     ctx.save();
     ctx.strokeStyle = '#000000';
     ctx.lineWidth = 2;
@@ -548,6 +571,14 @@ async function renderTeluguThermalPdf(
   }
 
   drawDash();
+  const verifyCode =
+    bill.verificationBarcode || `UCPUCW${bill.billNumber.replace(/\D/g, '') || '0001'}`;
+  const bWidth = widthMm === 58 ? 290 : 360;
+  drawCode128OnCanvas(ctx, verifyCode, cx - bWidth / 2, y, bWidth, 74, {
+    textFont: '700 15px monospace',
+  });
+  y += 92;
+
   ctx.textAlign = 'center';
   ctx.font = `600 ${widthMm === 58 ? 18 : 20}px ${TE_FONT}`;
   const footerLines = wrapTextLines(ctx, resolveFooterMessage(settings?.footerMessage, 'te'), W - pad * 2);
@@ -668,10 +699,30 @@ export function generateInvoicePdf(
   }
 
   void (async () => {
-    const qrInfo = await buildBillQrDataUrl(bill, business, upiSettings);
+    const [qrInfo, logoImg] = await Promise.all([
+      buildBillQrDataUrl(bill, business, upiSettings),
+      loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+    ]);
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const bizName = business?.name || 'Usha Cement Work';
     const bizProp = business?.proprietor ? `Prop: ${business.proprietor}` : 'Prop: Sri Hari';
+
+    // Centered background company logo watermark
+    if (logoImg) {
+      try {
+        const wmCanvas = document.createElement('canvas');
+        wmCanvas.width = 400;
+        wmCanvas.height = 400;
+        const wmCtx = wmCanvas.getContext('2d');
+        if (wmCtx) {
+          wmCtx.globalAlpha = 0.09;
+          wmCtx.drawImage(logoImg, 0, 0, 400, 400);
+          doc.addImage(wmCanvas.toDataURL('image/png'), 'PNG', 55, 102, 100, 100);
+        }
+      } catch {
+        // ignore watermark canvas failure
+      }
+    }
 
     // Header band
     doc.setFillColor(10, 34, 64);
@@ -688,16 +739,14 @@ export function generateInvoicePdf(
     doc.text(bizProp, 14, 21);
 
     doc.setTextColor(226, 232, 240);
-    const contactLine = [business?.phone, business?.gstin ? `GSTIN: ${business.gstin}` : '']
-      .filter(Boolean)
-      .join('  |  ');
+    const contactLine = business?.phone ? `Ph: ${business.phone}` : '';
     if (contactLine) doc.text(contactLine, 14, 26.5);
     if (business?.address) doc.text(business.address.slice(0, 90), 14, 31);
 
     doc.setTextColor(255, 255, 255);
     doc.setFontSize(14);
     doc.setFont('helvetica', 'bold');
-    doc.text('TAX INVOICE', 196, 15, { align: 'right' });
+    doc.text('INVOICE / RECEIPT', 196, 15, { align: 'right' });
     doc.setFontSize(10);
     doc.setFont('helvetica', 'normal');
     doc.text(`Bill #: ${bill.billNumber}`, 196, 21, { align: 'right' });
@@ -726,23 +775,21 @@ export function generateInvoicePdf(
       String(item.quantity),
       money(item.unitPrice, 'en'),
       money(item.discount, 'en'),
-      `${item.taxRate}%`,
       money(item.lineTotal, 'en'),
     ]);
 
     autoTable(doc, {
       startY: 68,
-      head: [['#', 'Item Description', 'Qty', 'Rate', 'Disc', 'GST', 'Total']],
+      head: [['#', 'Item Description', 'Qty', 'Rate', 'Disc', 'Total']],
       body: tableRows,
       headStyles: { fillColor: [10, 34, 64], textColor: [255, 255, 255], fontSize: 9 },
       styles: { fontSize: 8.5, cellPadding: 2.5 },
       columnStyles: {
         0: { halign: 'center', cellWidth: 10 },
-        2: { halign: 'right', cellWidth: 16 },
-        3: { halign: 'right', cellWidth: 24 },
-        4: { halign: 'right', cellWidth: 20 },
-        5: { halign: 'right', cellWidth: 16 },
-        6: { halign: 'right', cellWidth: 28 },
+        2: { halign: 'right', cellWidth: 18 },
+        3: { halign: 'right', cellWidth: 26 },
+        4: { halign: 'right', cellWidth: 22 },
+        5: { halign: 'right', cellWidth: 30 },
       },
     });
 
@@ -750,18 +797,23 @@ export function generateInvoicePdf(
       ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 120) + 8;
 
     // PAID stamp or Due Payment QR on left side
-    if (bill.pendingBalance <= 0) {
+    if (isBillPaidFull(bill)) {
       doc.setFillColor(236, 253, 245);
       doc.setDrawColor(5, 150, 105);
       doc.setLineWidth(0.7);
-      doc.roundedRect(14, finalY, 58, 22, 2, 2, 'FD');
+      doc.roundedRect(14, finalY, 64, 24, 2, 2, 'FD');
       doc.setTextColor(5, 150, 105);
-      doc.setFontSize(13);
+      doc.setFontSize(12);
       doc.setFont('helvetica', 'bold');
-      doc.text('PAID IN FULL', 43, finalY + 10, { align: 'center' });
-      doc.setFontSize(8);
+      doc.text('AMOUNT PAID · PAID', 46, finalY + 9.5, { align: 'center' });
+      doc.setFontSize(8.5);
       doc.setFont('helvetica', 'normal');
-      doc.text(`Mode: ${bill.paymentMethod}`, 43, finalY + 16.5, { align: 'center' });
+      doc.text(
+        `${money(bill.amountPaid || bill.grandTotal, 'en')} (${bill.paymentMethod})`,
+        46,
+        finalY + 17,
+        { align: 'center' },
+      );
     } else if (qrInfo.dataUrl) {
       doc.setFillColor(255, 241, 242);
       doc.setDrawColor(253, 164, 175);
@@ -774,24 +826,17 @@ export function generateInvoicePdf(
       doc.text('SCAN TO PAY DUE AMOUNT', 50, finalY + 10);
       doc.setTextColor(10, 34, 64);
       doc.setFontSize(11);
-      doc.text(money(bill.pendingBalance, 'en'), 50, finalY + 17);
+      doc.text(money(bill.pendingBalance, 'en'), 50, finalY + 18);
       doc.setFontSize(7.5);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(71, 85, 105);
-      if (qrInfo.upiId) doc.text(`UPI: ${qrInfo.upiId}`, 50, finalY + 23);
-      doc.text('PhonePe / GPay / Any UPI App', 50, finalY + 29);
+      doc.text('PhonePe / GPay / Any UPI App', 50, finalY + 26);
     }
 
     const summaryLines: Array<[string, string]> = [
       ['Subtotal', money(bill.subtotal, 'en')],
       ['Discount', `- ${money(bill.discountAmount, 'en')}`],
     ];
-    if (bill.gstType === 'CGST_SGST') {
-      summaryLines.push(['CGST', money(bill.cgstAmount, 'en')]);
-      summaryLines.push(['SGST', money(bill.sgstAmount, 'en')]);
-    } else if (bill.gstType === 'IGST') {
-      summaryLines.push(['IGST', money(bill.igstAmount, 'en')]);
-    }
     if ((bill.autoCharge || 0) > 0) {
       summaryLines.push(['Auto / Transport Charge', money(bill.autoCharge, 'en')]);
     }
@@ -802,16 +847,16 @@ export function generateInvoicePdf(
     doc.setTextColor(15, 23, 42);
     let y = finalY;
     doc.setFontSize(9.5);
-    summaryLines.forEach(([label, val], idx) => {
+    summaryLines.forEach(([label, val]) => {
       const isTotal = label === 'Grand Total';
+      if (isTotal) {
+        doc.setDrawColor(203, 213, 225);
+        doc.line(130, y - 3.5, 196, y - 3.5);
+      }
       doc.setFont('helvetica', isTotal ? 'bold' : 'normal');
       doc.text(label, 130, y);
       doc.text(val, 196, y, { align: 'right' });
       y += isTotal ? 6.5 : 5.2;
-      if (idx === summaryLines.length - 4) {
-        doc.setDrawColor(203, 213, 225);
-        doc.line(130, y - 3, 196, y - 3);
-      }
     });
 
     const notesY = Math.max(finalY + 42, y + 6);
@@ -820,6 +865,13 @@ export function generateInvoicePdf(
       doc.setFont('helvetica', 'italic');
       doc.setTextColor(71, 85, 105);
       doc.text(`Notes: ${bill.notes || settings?.invoiceNotes || ''}`, 14, notesY);
+    }
+
+    const verifyCode =
+      bill.verificationBarcode || `UCPUCW${bill.billNumber.replace(/\D/g, '') || '0001'}`;
+    const verifyBarcodeImg = generateCode128DataUrl(verifyCode, 440, 100, true);
+    if (verifyBarcodeImg) {
+      doc.addImage(verifyBarcodeImg, 'PNG', 14, 250, 56, 15);
     }
 
     doc.setFontSize(9);
@@ -851,14 +903,43 @@ export function generateThermalReceiptPdf(
   }
 
   void (async () => {
-    const qrInfo = await buildBillQrDataUrl(bill, business, upiSettings);
+    const [qrInfo, logoImg] = await Promise.all([
+      buildBillQrDataUrl(bill, business, upiSettings),
+      loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+    ]);
+    const paidFull = isBillPaidFull(bill);
     const widthMm = settings?.paperWidth === '58mm' ? 58 : 80;
-    const qrExtraMm = bill.pendingBalance > 0 && qrInfo.dataUrl ? 34 : 12;
+    const qrExtraMm = !paidFull && qrInfo.dataUrl ? 34 : 12;
+    const heightMm = Math.max(170, 115 + items.length * 10 + qrExtraMm);
     const doc = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',
-      format: [widthMm, Math.max(150, 95 + items.length * 10 + qrExtraMm)],
+      format: [widthMm, heightMm],
     });
+
+    if (logoImg) {
+      try {
+        const wmCanvas = document.createElement('canvas');
+        wmCanvas.width = 300;
+        wmCanvas.height = 300;
+        const wmCtx = wmCanvas.getContext('2d');
+        if (wmCtx) {
+          wmCtx.globalAlpha = 0.08;
+          wmCtx.drawImage(logoImg, 0, 0, 300, 300);
+          const wmMm = widthMm === 58 ? 34 : 46;
+          doc.addImage(
+            wmCanvas.toDataURL('image/png'),
+            'PNG',
+            (widthMm - wmMm) / 2,
+            (heightMm - wmMm) / 2,
+            wmMm,
+            wmMm,
+          );
+        }
+      } catch {
+        // ignore watermark failure
+      }
+    }
 
     const cx = widthMm / 2;
     let y = 7;
@@ -876,10 +957,6 @@ export function generateThermalReceiptPdf(
     }
     if (business?.phone) {
       doc.text(`Ph: ${business.phone}`, cx, y, { align: 'center' });
-      y += 3.5;
-    }
-    if (business?.gstin) {
-      doc.text(`GSTIN: ${business.gstin}`, cx, y, { align: 'center' });
       y += 3.5;
     }
 
@@ -914,7 +991,6 @@ export function generateThermalReceiptPdf(
     const lines: Array<[string, number]> = [
       ['Subtotal', bill.subtotal],
       ['Discount', -bill.discountAmount],
-      ['GST Tax', bill.totalTax],
     ];
     if ((bill.autoCharge || 0) > 0) lines.push(['Transport', bill.autoCharge || 0]);
 
@@ -935,10 +1011,10 @@ export function generateThermalReceiptPdf(
     doc.text(`Paid: Rs.${bill.amountPaid.toFixed(2)} (${bill.paymentMethod})`, 3, y);
     y += 4;
 
-    if (bill.pendingBalance <= 0) {
+    if (paidFull) {
       doc.setFont('courier', 'bold');
       doc.setFontSize(9);
-      doc.text('*** PAID IN FULL ***', cx, y + 2, { align: 'center' });
+      doc.text('*** AMOUNT PAID - PAID ***', cx, y + 2, { align: 'center' });
       y += 7;
     } else {
       doc.setFont('courier', 'bold');
@@ -953,6 +1029,15 @@ export function generateThermalReceiptPdf(
         doc.text(`Scan to Pay Due Rs.${bill.pendingBalance.toFixed(2)}`, cx, y, { align: 'center' });
         y += 4;
       }
+    }
+
+    const verifyCode =
+      bill.verificationBarcode || `UCPUCW${bill.billNumber.replace(/\D/g, '') || '0001'}`;
+    const verifyBarcodeImg = generateCode128DataUrl(verifyCode, 420, 96, true);
+    if (verifyBarcodeImg) {
+      const bW = widthMm === 58 ? 42 : 52;
+      doc.addImage(verifyBarcodeImg, 'PNG', cx - bW / 2, y + 1, bW, 12);
+      y += 16;
     }
 
     doc.setFont('courier', 'normal');
@@ -996,4 +1081,468 @@ export function generateReportPdf(
   });
 
   doc.save(`${filename}.pdf`);
+}
+
+export interface GeneratedBillImage {
+  blob: Blob;
+  dataUrl: string;
+  file: File;
+  fileName: string;
+  receiptUrl: string;
+}
+
+export async function generateBillShareImage(
+  bill: Bill,
+  items: BillItem[],
+  business: Business | null,
+  settings?: BusinessSettings | null,
+  lang: AppLang = settings?.catalogLanguage || 'en',
+  products: Product[] = [],
+  upiSettings?: UpiSetting | null,
+): Promise<GeneratedBillImage> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+
+  const receiptUrl = buildCustomerInvoiceUrl(bill.publicToken, lang);
+  const isPaidFull = isBillPaidFull(bill);
+
+  const [qrInfo, linkQrUrl, logoImg] = await Promise.all([
+    isPaidFull
+      ? Promise.resolve({ dataUrl: '', isUpiDue: false, upiId: undefined as string | undefined })
+      : buildBillQrDataUrl(bill, business, upiSettings),
+    isPaidFull ? Promise.resolve('') : QRCode.toDataURL(receiptUrl, { width: 180, margin: 1 }).catch(() => ''),
+    loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+  ]);
+
+  const [dueQrImg, linkQrImg] = await Promise.all([
+    qrInfo.dataUrl ? loadImage(qrInfo.dataUrl) : Promise.resolve(null),
+    linkQrUrl ? loadImage(linkQrUrl) : Promise.resolve(null),
+  ]);
+
+  const W = 1080;
+  const pad = 48;
+  const contentW = W - pad * 2;
+  const fontFamily = lang === 'te' ? TE_FONT : '"DM Sans", "Plus Jakarta Sans", sans-serif';
+
+  const measureCanvas = document.createElement('canvas');
+  measureCanvas.width = W;
+  measureCanvas.height = 120;
+  const mCtx = measureCanvas.getContext('2d');
+  if (!mCtx) {
+    throw new Error('Unable to initialize canvas for bill image');
+  }
+
+  mCtx.font = `600 22px ${fontFamily}`;
+  const preparedRows = items.map((item, idx) => {
+    const pName = resolveProductName(
+      { productId: item.productId, productCode: item.productCode, productName: item.productName },
+      products,
+      lang,
+    );
+    const varLabel = item.variantLabel ? ` (${translateVariant(item.variantLabel, lang)})` : '';
+    const descLines = wrapTextLines(mCtx, `${pName}${varLabel}`, 450);
+    return {
+      idx: String(idx + 1),
+      descLines,
+      qty: String(item.quantity),
+      rate: money(item.unitPrice, lang),
+      total: money(item.lineTotal, lang),
+      rowH: Math.max(54, descLines.length * 30 + 24),
+    };
+  });
+
+  const extraTotalLines =
+    (bill.discountAmount > 0 ? 1 : 0) +
+    ((bill.autoCharge || 0) > 0 ? 1 : 0) +
+    (bill.pendingBalance > 0 ? 1 : 0);
+
+  const tableBodyH = preparedRows.reduce((acc, r) => acc + r.rowH, 0);
+  const summarySectionH = 260 + extraTotalLines * 36;
+  const totalH = Math.max(1220, 485 + tableBodyH + summarySectionH + 230);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = totalH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Unable to initialize canvas for bill image');
+  }
+
+  // Crisp Light Card Background
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillRect(0, 0, W, totalH);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, W, totalH);
+
+  // Centered Company Logo Watermark in background
+  if (logoImg) {
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    const wmSize = 460;
+    ctx.drawImage(logoImg, (W - wmSize) / 2, (totalH - wmSize) / 2 + 40, wmSize, wmSize);
+    ctx.restore();
+  }
+
+  // Top Navy + Gold Header
+  ctx.fillStyle = '#0A2240';
+  ctx.fillRect(0, 0, W, 215);
+  ctx.fillStyle = '#D4AF37';
+  ctx.fillRect(0, 210, W, 6);
+
+  // Company Seal / Logo
+  const logoX = pad;
+  const logoY = 38;
+  const logoSize = 116;
+  if (logoImg) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(logoX + logoSize / 2, logoY + logoSize / 2, logoSize / 2, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(logoX, logoY, logoSize, logoSize);
+    ctx.drawImage(logoImg, logoX, logoY, logoSize, logoSize);
+    ctx.restore();
+    ctx.strokeStyle = '#D4AF37';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(logoX + logoSize / 2, logoY + logoSize / 2, logoSize / 2, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const textStartX = logoImg ? pad + logoSize + 24 : pad;
+  const bizName = resolveCompanyName(business?.name, lang);
+  const ownerName = resolveOwnerName(business?.proprietor, lang);
+  const bizAddr = resolveAddress(business?.address, lang);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 34px ${fontFamily}`;
+  ctx.fillText(bizName, textStartX, 74);
+
+  ctx.fillStyle = '#FACC15';
+  ctx.font = `600 21px ${fontFamily}`;
+  ctx.fillText(
+    lang === 'te' ? `ప్రొప్రైటర్: ${ownerName}` : `Prop: ${ownerName}`,
+    textStartX,
+    112,
+  );
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `400 18px ${fontFamily}`;
+  const contactParts = business?.phone
+    ? `${lang === 'te' ? 'ఫోన్' : 'Ph'}: ${business.phone}`
+    : '';
+  if (contactParts) ctx.fillText(contactParts, textStartX, 145);
+  if (bizAddr) ctx.fillText(bizAddr.slice(0, 62), textStartX, 176);
+
+  // Right Invoice Header
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#38BDF8';
+  ctx.font = `800 22px ${fontFamily}`;
+  ctx.fillText(lang === 'te' ? 'బిల్ & రసీదు' : 'INVOICE / RECEIPT', W - pad, 66);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 28px ${fontFamily}`;
+  ctx.fillText(bill.billNumber, W - pad, 108);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `400 18px ${fontFamily}`;
+  ctx.fillText(formatDateTime(bill.createdAt), W - pad, 144);
+
+  // Customer & Payment Card
+  let y = 248;
+  ctx.fillStyle = '#F8FAFC';
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 2;
+  ctx.fillRect(pad, y, contentW, 134);
+  ctx.strokeRect(pad, y, contentW, 134);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#64748B';
+  ctx.font = `700 16px ${fontFamily}`;
+  ctx.fillText(lang === 'te' ? 'కస్టమర్ వివరాలు' : 'BILLED TO', pad + 22, y + 32);
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = `700 24px ${fontFamily}`;
+  ctx.fillText(resolveCustomerName(bill.customerName, lang), pad + 22, y + 66);
+
+  ctx.fillStyle = '#475569';
+  ctx.font = `500 18px ${fontFamily}`;
+  const custMeta = [
+    bill.customerMobile ? `${lang === 'te' ? 'మొబైల్' : 'Mobile'}: ${bill.customerMobile}` : '',
+    bill.customerAddress ? bill.customerAddress.slice(0, 38) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (custMeta) ctx.fillText(custMeta, pad + 22, y + 100);
+
+  // Status Pill on Right side of Customer Card
+  const pillW = 240;
+  const pillH = 44;
+  const pillX = W - pad - pillW - 22;
+  const pillY = y + 22;
+  ctx.fillStyle = isPaidFull ? '#DCFCE7' : '#FFE4E6';
+  ctx.strokeStyle = isPaidFull ? '#16A34A' : '#E11D48';
+  ctx.lineWidth = 2;
+  ctx.fillRect(pillX, pillY, pillW, pillH);
+  ctx.strokeRect(pillX, pillY, pillW, pillH);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = isPaidFull ? '#15803D' : '#BE123C';
+  ctx.font = `800 19px ${fontFamily}`;
+  ctx.fillText(
+    isPaidFull
+      ? lang === 'te'
+        ? '✓ చెల్లించబడింది'
+        : '✓ PAID IN FULL'
+      : lang === 'te'
+      ? 'బాకీ / DUE'
+      : `DUE: ${money(bill.pendingBalance, lang)}`,
+    pillX + pillW / 2,
+    pillY + 29,
+  );
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#475569';
+  ctx.font = `600 18px ${fontFamily}`;
+  ctx.fillText(
+    `${lang === 'te' ? 'చెల్లింపు' : 'Mode'}: ${translatePaymentMethod(bill.paymentMethod, lang)}`,
+    W - pad - 22,
+    y + 104,
+  );
+
+  // Table Header
+  y += 162;
+  ctx.fillStyle = '#0A2240';
+  ctx.fillRect(pad, y, contentW, 50);
+
+  const cols = {
+    idx: pad + 24,
+    desc: pad + 62,
+    qty: pad + 590,
+    rate: pad + 755,
+    total: W - pad - 20,
+  };
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 20px ${fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('#', cols.idx, y + 32);
+  ctx.textAlign = 'left';
+  ctx.fillText(lang === 'te' ? 'వస్తువు వివరం' : 'Item Description', cols.desc, y + 32);
+  ctx.textAlign = 'right';
+  ctx.fillText(lang === 'te' ? 'సంఖ్య' : 'Qty', cols.qty, y + 32);
+  ctx.fillText(lang === 'te' ? 'ధర' : 'Rate', cols.rate, y + 32);
+  ctx.fillText(lang === 'te' ? 'మొత్తం' : 'Total', cols.total, y + 32);
+
+  y += 50;
+  preparedRows.forEach((r, i) => {
+    if (i % 2 === 1) {
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillRect(pad, y, contentW, r.rowH);
+    }
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad, y + r.rowH);
+    ctx.lineTo(W - pad, y + r.rowH);
+    ctx.stroke();
+
+    ctx.fillStyle = '#334155';
+    ctx.font = `600 20px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(r.idx, cols.idx, y + 34);
+
+    ctx.fillStyle = '#0F172A';
+    ctx.textAlign = 'left';
+    r.descLines.forEach((line, lIdx) => {
+      ctx.fillText(line, cols.desc, y + 34 + lIdx * 30);
+    });
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#334155';
+    ctx.fillText(r.qty, cols.qty, y + 34);
+    ctx.fillText(r.rate, cols.rate, y + 34);
+    ctx.fillStyle = '#0F172A';
+    ctx.font = `700 20px ${fontFamily}`;
+    ctx.fillText(r.total, cols.total, y + 34);
+
+    y += r.rowH;
+  });
+
+  // Bottom Dual Section: Left = Paid Stamp or Due Payment QR, Right = Totals
+  y += 32;
+  const blockY = y;
+
+  if (isPaidFull) {
+    ctx.fillStyle = '#ECFDF5';
+    ctx.strokeStyle = '#059669';
+    ctx.lineWidth = 3;
+    ctx.fillRect(pad, blockY, 450, 152);
+    ctx.strokeRect(pad, blockY, 450, 152);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#047857';
+    ctx.font = `800 26px ${fontFamily}`;
+    ctx.fillText(
+      lang === 'te' ? '✓ పూర్తిగా చెల్లించబడింది' : '✓ AMOUNT PAID · PAID',
+      pad + 225,
+      blockY + 56,
+    );
+    ctx.font = `800 24px ${fontFamily}`;
+    ctx.fillStyle = '#064E3B';
+    ctx.fillText(money(bill.amountPaid || bill.grandTotal, lang), pad + 225, blockY + 96);
+    ctx.font = `600 18px ${fontFamily}`;
+    ctx.fillStyle = '#065F46';
+    ctx.fillText(
+      `${lang === 'te' ? 'చెల్లింపు' : 'Paid via'}: ${translatePaymentMethod(bill.paymentMethod, lang)}`,
+      pad + 225,
+      blockY + 130,
+    );
+  } else {
+    ctx.fillStyle = '#FFF1F2';
+    ctx.strokeStyle = '#FB7185';
+    ctx.lineWidth = 2;
+    ctx.fillRect(pad, blockY, 480, 185);
+    ctx.strokeRect(pad, blockY, 480, 185);
+
+    if (dueQrImg) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(pad + 14, blockY + 14, 156, 156);
+      ctx.drawImage(dueQrImg, pad + 18, blockY + 18, 148, 148);
+    }
+
+    const qTextX = dueQrImg ? pad + 188 : pad + 22;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#9F1239';
+    ctx.font = `700 19px ${fontFamily}`;
+    ctx.fillText(
+      lang === 'te' ? 'బాకీ చెల్లించడానికి స్కాన్ చేయండి' : 'SCAN TO PAY DUE AMOUNT',
+      qTextX,
+      blockY + 48,
+    );
+    ctx.fillStyle = '#0A2240';
+    ctx.font = `800 28px ${fontFamily}`;
+    ctx.fillText(money(bill.pendingBalance, lang), qTextX, blockY + 96);
+    ctx.fillStyle = '#64748B';
+    ctx.font = `600 17px ${fontFamily}`;
+    ctx.fillText('PhonePe · Google Pay · Paytm', qTextX, blockY + 144);
+  }
+
+  // Right Totals Breakdown
+  const totalsRows: Array<{ label: string; value: string; highlight?: boolean; danger?: boolean }> = [
+    { label: lang === 'te' ? 'సబ్‌టోటల్' : 'Subtotal', value: money(bill.subtotal, lang) },
+  ];
+  if (bill.discountAmount > 0) {
+    totalsRows.push({
+      label: lang === 'te' ? 'డిస్కౌంట్' : 'Discount',
+      value: `- ${money(bill.discountAmount, lang)}`,
+    });
+  }
+  if ((bill.autoCharge || 0) > 0) {
+    totalsRows.push({
+      label: lang === 'te' ? 'ఆటో / రవాణా' : 'Transport / Auto',
+      value: money(bill.autoCharge, lang),
+    });
+  }
+  totalsRows.push({
+    label: lang === 'te' ? 'మొత్తం బిల్' : 'Grand Total',
+    value: money(bill.grandTotal, lang),
+    highlight: true,
+  });
+  totalsRows.push({
+    label: lang === 'te' ? 'చెల్లించినది' : 'Amount Paid',
+    value: money(bill.amountPaid, lang),
+  });
+  if (!isPaidFull) {
+    totalsRows.push({
+      label: lang === 'te' ? 'బాకీ మొత్తం' : 'Balance Due',
+      value: money(bill.pendingBalance, lang),
+      danger: true,
+    });
+  }
+
+  const sumX = 590;
+  let sumY = blockY + 24;
+  totalsRows.forEach((trRow) => {
+    if (trRow.highlight) {
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sumX, sumY - 22);
+      ctx.lineTo(W - pad, sumY - 22);
+      ctx.stroke();
+      sumY += 8;
+    }
+    ctx.fillStyle = trRow.danger ? '#BE123C' : trRow.highlight ? '#0A2240' : '#334155';
+    ctx.font = `${trRow.highlight || trRow.danger ? '800 25px' : '500 20px'} ${fontFamily}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(trRow.label, sumX, sumY);
+    ctx.textAlign = 'right';
+    ctx.fillText(trRow.value, W - pad, sumY);
+    sumY += trRow.highlight ? 42 : 34;
+  });
+
+  // Receipt Portal Link Footer Box
+  const footerBoxY = totalH - 185;
+  ctx.fillStyle = '#0A2240';
+  ctx.fillRect(pad, footerBoxY, contentW, 138);
+
+  if (linkQrImg) {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(pad + 16, footerBoxY + 15, 108, 108);
+    ctx.drawImage(linkQrImg, pad + 20, footerBoxY + 19, 100, 100);
+  }
+
+  const linkTextX = linkQrImg ? pad + 144 : pad + 24;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#38BDF8';
+  ctx.font = `700 17px ${fontFamily}`;
+  ctx.fillText(
+    lang === 'te'
+      ? 'ఆన్‌లైన్ రసీదు & చెల్లింపు లింక్ (స్కాన్ లేదా క్లిక్ చేయండి):'
+      : 'DIGITAL RECEIPT & PAYMENT PORTAL LINK:',
+    linkTextX,
+    footerBoxY + 42,
+  );
+
+  const verifyCode =
+    bill.verificationBarcode || `UCPUCW${bill.billNumber.replace(/\D/g, '') || '0001'}`;
+  drawCode128OnCanvas(ctx, verifyCode, W - pad - 295, footerBoxY + 24, 278, 90, {
+    textFont: '700 15px monospace',
+  });
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `600 16px "DM Mono", monospace, ${fontFamily}`;
+  const shortUrl = receiptUrl.length > 44 ? `${receiptUrl.slice(0, 41)}...` : receiptUrl;
+  ctx.fillText(shortUrl, linkTextX, footerBoxY + 75);
+
+  ctx.fillStyle = '#FACC15';
+  ctx.font = `600 17px ${fontFamily}`;
+  ctx.fillText(resolveFooterMessage(settings?.footerMessage, lang), linkTextX, footerBoxY + 112);
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => {
+        if (b) resolve(b);
+        else reject(new Error('Failed to encode bill PNG image'));
+      },
+      'image/png',
+      0.95,
+    );
+  });
+
+  const dataUrl = canvas.toDataURL('image/png', 0.95);
+  const safeBillNo = bill.billNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const fileName = `${safeBillNo}-receipt.png`;
+  const file = new File([blob], fileName, { type: 'image/png' });
+
+  return {
+    blob,
+    dataUrl,
+    file,
+    fileName,
+    receiptUrl,
+  };
 }

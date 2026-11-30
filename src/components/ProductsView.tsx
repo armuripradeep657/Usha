@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Box,
   Camera,
   Edit3,
   History,
@@ -27,8 +28,10 @@ import { SafeImage } from './SafeImage';
 
 export function ProductsView({
   initialTab = 'catalog',
+  onOpenShowroom,
 }: {
   initialTab?: 'catalog' | 'categories' | 'history' | 'trash';
+  onOpenShowroom?: () => void;
 }) {
   const {
     products,
@@ -98,7 +101,7 @@ export function ProductsView({
       sellingPrice: 0,
       stock: 0,
       lowStockThreshold: 10,
-      taxRate: 18,
+      taxRate: 0,
       unit: 'Piece',
       variantsSummary: '',
       imageUrl: '/src/assets/images/product_rcc_rings_1795879833190.jpg',
@@ -141,7 +144,7 @@ export function ProductsView({
       sellingPrice: Number(editingProduct.sellingPrice || 0),
       stock: Number(editingProduct.stock || 0),
       lowStockThreshold: Number(editingProduct.lowStockThreshold ?? 10),
-      taxRate: Number(editingProduct.taxRate ?? 18),
+      taxRate: 0,
       unit: editingProduct.unit,
       variantsSummary: editingProduct.variantsSummary,
       imageUrl: editingProduct.imageUrl,
@@ -179,6 +182,16 @@ export function ProductsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenShowroom && (
+            <button
+              type="button"
+              onClick={onOpenShowroom}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-amber-500/15 text-amber-900 dark:text-amber-300 text-xs font-semibold cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-500/25"
+            >
+              <Box className="w-4 h-4" />
+              {tr(lang, '3D Showroom', '3D షోరూమ్')}
+            </button>
+          )}
           {isAdmin && (
             <button
               type="button"
@@ -654,21 +667,6 @@ export function ProductsView({
                       ...editingProduct,
                       lowStockThreshold: Number(e.target.value || 0),
                     })
-                  }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'GST Rate (%)', 'జీఎస్‌టీ శాతం (%)')}
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={editingProduct.taxRate ?? 18}
-                  onChange={(e) =>
-                    setEditingProduct({ ...editingProduct, taxRate: Number(e.target.value || 0) })
                   }
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num"
                 />

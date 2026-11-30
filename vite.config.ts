@@ -25,7 +25,7 @@ export default defineConfig(() => {
           name: 'Usha Cement Work — Billing & Business Management',
           short_name: 'Usha Cement',
           description:
-            'Cloud-synchronized POS, GST billing, thermal receipts, inventory, and customer ledger for Usha Cement Work.',
+            'Cloud-synchronized POS, digital billing, thermal receipts, inventory, and customer ledger for Usha Cement Work.',
           theme_color: '#0A2240',
           background_color: '#090909',
           display: 'standalone',
@@ -57,6 +57,11 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff2}'],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          navigateFallback: 'index.html',
+          navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,
@@ -75,7 +80,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -97,6 +102,9 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      sourcemap: false,
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

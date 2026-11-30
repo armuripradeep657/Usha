@@ -20,6 +20,7 @@ import {
   translateVariant,
 } from '../utils/i18n';
 import { generateInvoicePdf } from '../utils/pdf';
+import { BarcodeGraphic } from './BarcodeGraphic';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface VerifyScannerViewProps {
@@ -245,6 +246,22 @@ export function VerifyScannerView({ onPrintReceipt }: VerifyScannerViewProps) {
                     )}
               </span>
             </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                {tr(lang, 'Slip Verification Barcode', 'స్లిప్ తనిఖీ బార్‌కోడ్')}
+              </span>
+              <span className="text-sm font-mono font-bold text-[#0A2240] dark:text-cyan-300">
+                {matchedBill.verificationBarcode || matchedBill.billNumber}
+              </span>
+            </div>
+            <BarcodeGraphic
+              value={matchedBill.verificationBarcode || matchedBill.billNumber}
+              height={36}
+              className="border border-slate-200"
+            />
           </div>
 
           <div className="space-y-1.5 text-xs">
