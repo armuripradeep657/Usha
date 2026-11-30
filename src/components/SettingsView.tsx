@@ -96,7 +96,7 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
     updateUpiSettings,
     setUserMpin,
     disableUserMpin,
-    createStaffWithPassword,
+    createStaffInvite,
     revokeInvite,
     updateStaffAccount,
     revokeDeviceSession,
@@ -178,16 +178,9 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
   // MPIN
   const [newMpin, setNewMpin] = useState('');
 
-  // Staff account creation form (Username & Password)
-  const [staffUsername, setStaffUsername] = useState('');
-  const [staffPassword, setStaffPassword] = useState('');
-  const [showStaffPassword, setShowStaffPassword] = useState(false);
+  // Staff invitation form (Google Sign-In)
+  const [invEmail, setInvEmail] = useState('');
   const [creatingStaff, setCreatingStaff] = useState(false);
-  const [lastCreatedStaff, setLastCreatedStaff] = useState<{
-    name: string;
-    username: string;
-    password: string;
-  } | null>(null);
   const [invName, setInvName] = useState('');
   const [invRole, setInvRole] = useState<UserRole>('cashier');
   const [invPhone, setInvPhone] = useState('');
@@ -1615,33 +1608,26 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
         </form>
       )}
 
-      {/* Staff & Permissions — Username & Password Accounts */}
+      {/* Staff & Permissions — Google Sign-In Invites */}
       {activeTab === 'staff' && isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!staffUsername.trim() || !staffPassword.trim() || !invName.trim()) return;
+              if (!invEmail.trim() || !invName.trim()) return;
               setCreatingStaff(true);
               try {
-                const res = await createStaffWithPassword({
-                  username: staffUsername,
-                  password: staffPassword,
-                  displayName: invName,
+                await createStaffInvite({
+                  email: invEmail.trim().toLowerCase(),
+                  displayName: invName.trim(),
                   role: invRole,
-                  phoneNumber: invPhone,
+                  phoneNumber: invPhone.trim(),
                   canEditBills: invCanEdit,
                   canCancelBills: invCanCancel,
                   canViewReports: invCanReports,
                   canManageProducts: invCanProducts,
                 });
-                setLastCreatedStaff({
-                  name: invName.trim(),
-                  username: res.username,
-                  password: staffPassword.trim(),
-                });
-                setStaffUsername('');
-                setStaffPassword('');
+                setInvEmail('');
                 setInvName('');
                 setInvPhone('');
               } catch {
@@ -1654,13 +1640,13 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
           >
             <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
               <UserPlus className="w-4 h-4 text-cyan-500" />
-              {tr(lang, 'Add Staff / Co-Admin (Username & Password)', 'సిబ్బంది / సహ-అడ్మిన్ జోడించండి (యూజర్‌నేమ్ & పాస్‌వర్డ్)')}
+              {tr(lang, 'Invite Staff / Co-Admin (Google)', 'సిబ్బంది / సహ-అడ్మిన్ ఆహ్వానించండి (గూగుల్)')}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {tr(
                 lang,
-                'No Google account needed. Create a username and password here and staff can log in immediately.',
-                'గూగుల్ ఖాతా అవసరం లేదు. ఇక్కడ యూజర్‌నేమ్ మరియు పాస్‌వర్డ్ సృష్టించండి — సిబ్బంది వెంటనే లాగిన్ అవ్వొచ్చు.',
+                'Add their Gmail address below. When they sign in with Google once, their account activates automatically and they can create their own 4-digit MPIN.',
+                'వారి జీమెయిల్ చిరునామాను క్రింద నమోదు చేయండి. వారు ఒక్కసారి గూగుల్‌తో సైన్ ఇన్ చేసిన వెంటనే ఖాతా యాక్టివేట్ అవుతుంది, తర్వాత MPIN సెట్ చేసుకోవచ్చు.',
               )}
             </p>
             <input
@@ -1672,36 +1658,15 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
             />
             <input
-              type="text"
+              type="email"
               required
               autoCapitalize="none"
               autoCorrect="off"
-              value={staffUsername}
-              onChange={(e) =>
-                setStaffUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))
-              }
-              placeholder={tr(lang, 'Username * (e.g. ravi, cashier1)', 'యూజర్‌నేమ్ * (ఉదా. ravi, cashier1)')}
-              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
+              value={invEmail}
+              onChange={(e) => setInvEmail(e.target.value)}
+              placeholder={tr(lang, 'Google Email * (e.g. staff@gmail.com)', 'గూగుల్ ఇమెయిల్ * (ఉదా. staff@gmail.com)')}
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
             />
-            <div className="relative">
-              <input
-                type={showStaffPassword ? 'text' : 'password'}
-                required
-                minLength={6}
-                autoComplete="new-password"
-                value={staffPassword}
-                onChange={(e) => setStaffPassword(e.target.value)}
-                placeholder={tr(lang, 'Password * (min 6 characters)', 'పాస్‌వర్డ్ * (కనీసం 6 అక్షరాలు)')}
-                className="w-full pl-3 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              />
-              <button
-                type="button"
-                onClick={() => setShowStaffPassword((v) => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer"
-              >
-                {showStaffPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={invRole}
@@ -1763,42 +1728,9 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
               className="w-full py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-bold disabled:opacity-50 cursor-pointer"
             >
               {creatingStaff
-                ? tr(lang, 'Creating Account...', 'ఖాతా సృష్టిస్తోంది...')
-                : tr(lang, 'Create Login Account', 'లాగిన్ ఖాతా సృష్టించండి')}
+                ? tr(lang, 'Sending Invite...', 'ఆహ్వానం పంపుతోంది...')
+                : tr(lang, 'Authorize Google Account', 'గూగుల్ ఖాతాను అనుమతించండి')}
             </button>
-
-            {lastCreatedStaff && (
-              <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 space-y-1.5">
-                <p className="font-bold">
-                  {tr(lang, 'Account Ready for', 'ఖాతా సిద్ధంగా ఉంది:')} {lastCreatedStaff.name}
-                </p>
-                <p className="font-mono text-[11px]">
-                  {tr(lang, 'Username:', 'యూజర్‌నేమ్:')} <strong>{lastCreatedStaff.username}</strong>
-                  <br />
-                  {tr(lang, 'Password:', 'పాస్‌వర్డ్:')} <strong>{lastCreatedStaff.password}</strong>
-                </p>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(
-                        `Usha Cement Work Login\nUsername: ${lastCreatedStaff.username}\nPassword: ${lastCreatedStaff.password}`,
-                      );
-                      pushToast({
-                        type: 'success',
-                        title: tr(lang, 'Login details copied', 'లాగిన్ వివరాలు కాపీ అయ్యాయి'),
-                      });
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
-                >
-                  <Copy className="w-3 h-3" />
-                  {tr(lang, 'Copy Login Details', 'వివరాలు కాపీ చేయి')}
-                </button>
-              </div>
-            )}
           </form>
 
           <div className="lg:col-span-7 space-y-4">
@@ -1812,14 +1744,7 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                   className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
                   <div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="font-bold text-slate-900 dark:text-white">{u.displayName}</p>
-                      {u.username && (
-                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-[#0A2240] dark:text-cyan-300 font-mono text-[10px] font-bold">
-                          @{u.username}
-                        </span>
-                      )}
-                    </div>
+                    <p className="font-bold text-slate-900 dark:text-white">{u.displayName}</p>
                     <p className="text-slate-400">
                       {u.email} · {translateStatus(u.role, lang)} ({translateStatus(u.status, lang)})
                     </p>

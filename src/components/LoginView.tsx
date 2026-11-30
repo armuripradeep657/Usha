@@ -1,25 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform } from 'motion/react';
 import {
-  Eye,
-  EyeOff,
+  Delete,
   KeyRound,
   Languages,
-  Lock,
   LogOut,
   Moon,
+  ShieldCheck,
   Sun,
-  User,
-  X,
 } from 'lucide-react';
-import {
-  APP_LOGO_URL,
-  BACKGROUND_VIDEO_URL,
-  COMPANY_NAME,
-  WATERMARK_EMBLEM_URL,
-} from '../constants/catalogSeed';
+import { APP_LOGO_URL, COMPANY_NAME } from '../constants/catalogSeed';
 import { useApp } from '../context/AppContext';
-import { FIREBASE_PROJECT_ID } from '../firebase';
 import { resolveCompanyName, tr } from '../utils/i18n';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SafeImage } from './SafeImage';
@@ -60,6 +51,17 @@ function GoogleMark() {
   );
 }
 
+function getStoredMpinLength(uid?: string | null): number {
+  if (!uid || typeof window === 'undefined') return 4;
+  try {
+    const raw = Number(window.localStorage.getItem(`ucw_mpin_len_${uid}`));
+    if (raw === 5 || raw === 6) return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 4;
+}
+
 export function LoginView() {
   const {
     firebaseUser,
@@ -72,39 +74,32 @@ export function LoginView() {
     toggleTheme,
     toggleCatalogLanguage,
     loginWithGoogle,
-    loginWithPassword,
     logout,
     unlockWithMpin,
   } = useApp();
 
   const lang = catalogLanguage;
-  const [identifier, setIdentifier] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [focusedField, setFocusedField] = useState<'id' | 'pwd' | null>(null);
-  const [showForgotModal, setShowForgotModal] = useState(false);
-  const [localError, setLocalError] = useState('');
-  const [signingIn, setSigningIn] = useState(false);
   const [googleSigningIn, setGoogleSigningIn] = useState(false);
 
+  // MPIN-First Unlock State
   const [pin, setPin] = useState('');
   const [pinError, setPinError] = useState('');
+  const [pinShakeKey, setPinShakeKey] = useState(0);
   const [unlocking, setUnlocking] = useState(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockUntilMs, setLockUntilMs] = useState(0);
   const [cooldownSec, setCooldownSec] = useState(0);
 
-  const [loginFails, setLoginFails] = useState(0);
-  const [loginLockUntilMs, setLoginLockUntilMs] = useState(0);
-  const [loginCooldownSec, setLoginCooldownSec] = useState(0);
+  const expectedPinLen = getStoredMpinLength(firebaseUser?.uid);
+  const isMpinMode = Boolean(firebaseUser && userAccount && isMpinLocked);
 
   // Interactive 3D Pointer Tilt Physics
   const rawX = useMotionValue(0);
   const rawY = useMotionValue(0);
   const smoothX = useSpring(rawX, { stiffness: 120, damping: 18, mass: 0.6 });
   const smoothY = useSpring(rawY, { stiffness: 120, damping: 18, mass: 0.6 });
-  const cardRotateY = useTransform(smoothX, [-0.5, 0.5], [-7, 7]);
-  const cardRotateX = useTransform(smoothY, [-0.5, 0.5], [7, -7]);
+  const cardRotateY = useTransform(smoothX, [-0.5, 0.5], [-6, 6]);
+  const cardRotateX = useTransform(smoothY, [-0.5, 0.5], [6, -6]);
   const emblemRotateY = useTransform(smoothX, [-0.5, 0.5], [-14, 14]);
   const emblemRotateX = useTransform(smoothY, [-0.5, 0.5], [12, -12]);
 
@@ -123,6 +118,13 @@ export function LoginView() {
   };
 
   useEffect(() => {
+    if (!isMpinLocked) {
+      setPin('');
+      setPinError('');
+    }
+  }, [isMpinLocked]);
+
+  useEffect(() => {
     if (lockUntilMs <= Date.now()) {
       setCooldownSec(0);
       return;
@@ -135,218 +137,169 @@ export function LoginView() {
     return () => window.clearInterval(id);
   }, [lockUntilMs]);
 
-  useEffect(() => {
-    if (loginLockUntilMs <= Date.now()) {
-      setLoginCooldownSec(0);
-      return;
-    }
-    const tick = () => {
-      setLoginCooldownSec(Math.max(0, Math.ceil((loginLockUntilMs - Date.now()) / 1000)));
-    };
-    tick();
-    const id = window.setInterval(tick, 500);
-    return () => window.clearInterval(id);
-  }, [loginLockUntilMs]);
-
-  const handleGoogleSignIn = async () => {
-    setLocalError('');
-    setShowForgotModal(false);
-    setGoogleSigningIn(true);
-    try {
-      await loginWithGoogle();
-    } catch {
-      // handled cleanly via authError & toast
-    } finally {
-      setGoogleSigningIn(false);
-    }
-  };
-
-  const handlePasswordSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (loginCooldownSec > 0) return;
-    setLocalError('');
-    if (!identifier.trim() || !password) {
-      setLocalError(
-        tr(
-          lang,
-          'Please enter both User ID and Password.',
-          'దయచేసి యూజర్ ఐడి మరియు పాస్‌వర్డ్ నమోదు చేయండి.',
-        ),
-      );
-      return;
-    }
-    setSigningIn(true);
-    try {
-      await loginWithPassword(identifier, password);
-      setLoginFails(0);
-      setLoginLockUntilMs(0);
-    } catch {
-      const nextFails = loginFails + 1;
-      if (nextFails >= 5) {
-        setLoginLockUntilMs(Date.now() + 30_000);
-        setLoginFails(0);
-        setLocalError(
-          tr(
-            lang,
-            'Too many failed login attempts. Locked for 30 seconds for security.',
-            'ఎక్కువసార్లు తప్పు లాగిన్ ప్రయత్నాలు. భద్రత కోసం 30 సెకన్లు వేచి ఉండండి.',
-          ),
-        );
-      } else {
-        setLoginFails(nextFails);
-      }
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleMpinSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (cooldownSec > 0) return;
-    setPinError('');
-    setUnlocking(true);
-    try {
-      const ok = await unlockWithMpin(pin.trim());
-      if (!ok) {
-        const nextFails = failedAttempts + 1;
-        setFailedAttempts(nextFails);
-        if (nextFails >= 5) {
-          setLockUntilMs(Date.now() + 30_000);
-          setFailedAttempts(0);
-          setPinError(
-            tr(
-              lang,
-              'Too many incorrect attempts. Please wait 30 seconds.',
-              'ఎక్కువసార్లు తప్పు MPIN నమోదు చేశారు. దయచేసి 30 సెకన్లు వేచి ఉండండి.',
-            ),
-          );
+  const verifyMpinValue = useCallback(
+    async (candidate: string) => {
+      if (cooldownSec > 0 || unlocking || candidate.length < 4) return;
+      setPinError('');
+      setUnlocking(true);
+      try {
+        const ok = await unlockWithMpin(candidate);
+        if (!ok) {
+          const nextFails = failedAttempts + 1;
+          setFailedAttempts(nextFails);
+          setPinShakeKey((k) => k + 1);
+          if (nextFails >= 5) {
+            setLockUntilMs(Date.now() + 30_000);
+            setFailedAttempts(0);
+            setPinError(
+              tr(
+                lang,
+                'Too many incorrect attempts. Please wait 30 seconds.',
+                'ఎక్కువసార్లు తప్పు MPIN నమోదు చేశారు. దయచేసి 30 సెకన్లు వేచి ఉండండి.',
+              ),
+            );
+          } else {
+            setPinError(
+              tr(
+                lang,
+                `Incorrect MPIN (${5 - nextFails} attempts left).`,
+                `తప్పు MPIN (${5 - nextFails} అవకాశాలు మిగిలాయి).`,
+              ),
+            );
+          }
+          setPin('');
         } else {
-          setPinError(
-            tr(
-              lang,
-              `Incorrect MPIN (${5 - nextFails} attempts left).`,
-              `తప్పు MPIN (${5 - nextFails} అవకాశాలు మిగిలాయి).`,
-            ),
-          );
+          setFailedAttempts(0);
+          setLockUntilMs(0);
+          setPin('');
         }
-        setPin('');
-      } else {
-        setFailedAttempts(0);
-        setLockUntilMs(0);
+      } finally {
+        setUnlocking(false);
       }
-    } finally {
-      setUnlocking(false);
-    }
+    },
+    [cooldownSec, failedAttempts, lang, unlockWithMpin, unlocking],
+  );
+
+  const handlePadDigit = useCallback(
+    (digit: string) => {
+      if (unlocking || cooldownSec > 0) return;
+      setPinError('');
+      setPin((prev) => {
+        if (prev.length >= 6) return prev;
+        const next = prev + digit;
+        if (next.length === expectedPinLen) {
+          window.setTimeout(() => {
+            void verifyMpinValue(next);
+          }, 90);
+        }
+        return next;
+      });
+    },
+    [cooldownSec, expectedPinLen, unlocking, verifyMpinValue],
+  );
+
+  const handlePadBackspace = useCallback(() => {
+    if (unlocking) return;
+    setPinError('');
+    setPin((prev) => prev.slice(0, -1));
+  }, [unlocking]);
+
+  const handlePadClear = useCallback(() => {
+    if (unlocking) return;
+    setPinError('');
+    setPin('');
+  }, [unlocking]);
+
+  // Hardware keyboard support on MPIN Unlock screen
+  useEffect(() => {
+    if (!isMpinMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        handlePadDigit(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        handlePadBackspace();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        handlePadClear();
+      } else if (e.key === 'Enter' && pin.length >= 4) {
+        e.preventDefault();
+        void verifyMpinValue(pin);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handlePadBackspace, handlePadClear, handlePadDigit, isMpinMode, pin, verifyMpinValue]);
+
+  const handleGoogleSignIn = () => {
+    setGoogleSigningIn(true);
+    // Invoke loginWithGoogle immediately inside click handler to keep mobile browser user-gesture intact
+    void loginWithGoogle()
+      .catch(() => {
+        // Error surfaced cleanly via inline authError banner
+      })
+      .finally(() => {
+        setGoogleSigningIn(false);
+      });
   };
 
   const companyDisplay = resolveCompanyName(COMPANY_NAME, lang);
-  const displayedError = localError || accessDeniedReason || authError;
-  const needsProviderEnable = Boolean(
-    displayedError &&
-      (displayedError.includes('Email/Password') || displayedError.includes('Firebase Console')),
-  );
+  const displayedError = accessDeniedReason || authError;
 
-  // MPIN Unlock Screen (3D Golden Luxury Styling)
-  if (firebaseUser && userAccount && isMpinLocked) {
-    return (
-      <div className="min-h-[100dvh] bg-[#F6F2EA] dark:bg-[#070B14] flex items-center justify-center p-4 relative overflow-hidden [perspective:1200px]">
-        <div
+  const renderGoldenMedallion = (compact = false) => (
+    <motion.div
+      style={{
+        rotateX: emblemRotateX,
+        rotateY: emblemRotateY,
+        transformStyle: 'preserve-3d',
+      }}
+      animate={{ y: [-4, 3, -4] }}
+      transition={{ duration: 4.6, repeat: Infinity, ease: 'easeInOut' }}
+      className={`relative flex flex-col items-center justify-center ${compact ? 'mb-2' : 'mb-4'}`}
+    >
+      <div
+        className={`relative flex items-center justify-center ${
+          compact ? 'w-32 h-32 sm:w-36 sm:h-36' : 'w-44 h-44 sm:w-48 sm:h-48'
+        }`}
+      >
+        {/* Outer Glowing 3D Golden Halo Ring */}
+        <motion.div
           aria-hidden="true"
-          className="absolute w-[120vmax] h-[120vmax] opacity-30 dark:opacity-20 pointer-events-none ucw-gold-rays"
+          animate={{ rotateZ: 360 }}
+          transition={{ duration: 22, repeat: Infinity, ease: 'linear' }}
+          className="absolute inset-0 rounded-full border-2 border-[#E2BC60]/80 shadow-[0_0_32px_rgba(212,175,55,0.48),inset_0_0_20px_rgba(246,219,144,0.35)]"
+        />
+        {/* Inner Counter-Rotating Dashed Halo */}
+        <motion.div
+          aria-hidden="true"
+          animate={{ rotateZ: -360 }}
+          transition={{ duration: 28, repeat: Infinity, ease: 'linear' }}
+          className="absolute inset-2.5 rounded-full border border-dashed border-[#C69B46]/60"
         />
 
-        <motion.div
-          initial={{ opacity: 0, y: 14, rotateX: 10 }}
-          animate={{ opacity: 1, y: 0, rotateX: 0 }}
-          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-          className="max-w-sm w-full rounded-[30px] border border-[#D4AF37]/45 bg-white/90 dark:bg-slate-900/92 backdrop-blur-xl p-6 shadow-[0_24px_64px_rgba(142,106,36,0.18)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.6)] relative z-20"
+        {/* Circular Sculpted Medallion Frame */}
+        <div
+          className={`relative z-10 rounded-full p-1 bg-gradient-to-br from-[#F3D786] via-[#C69B46] to-[#7A5616] shadow-[0_14px_36px_rgba(143,107,36,0.42)] ${
+            compact ? 'w-24 h-24 sm:w-28 sm:h-28' : 'w-36 h-36 sm:w-40 sm:h-40'
+          }`}
         >
-          <div className="flex items-center justify-end gap-1.5 mb-2">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={tr(lang, 'Toggle Theme', 'థీమ్ మార్చు')}
-              className="p-1.5 rounded-lg border border-[#E6DAC4] dark:border-slate-700 text-[#7A5A1E] dark:text-[#E5C165] cursor-pointer"
-            >
-              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => void toggleCatalogLanguage()}
-              className="px-2.5 py-1 rounded-lg border border-[#E6DAC4] dark:border-slate-700 text-[11px] font-bold text-[#7A5A1E] dark:text-[#E5C165] flex items-center gap-1 cursor-pointer"
-            >
-              <Languages className="w-3.5 h-3.5" />
-              {lang === 'te' ? 'EN' : 'తెలుగు'}
-            </button>
+          <div className="w-full h-full rounded-full overflow-hidden bg-[#090909] ring-1 ring-amber-200/40">
+            <SafeImage
+              src={APP_LOGO_URL}
+              alt={companyDisplay}
+              className="w-full h-full object-cover scale-[1.03]"
+            />
           </div>
-
-          <div className="flex flex-col items-center text-center mb-5">
-            <div className="p-1 rounded-2xl bg-gradient-to-br from-[#D4AF37] via-amber-200 to-[#9A7125] shadow-md mb-3">
-              <SafeImage
-                src={APP_LOGO_URL}
-                alt={companyDisplay}
-                className="w-16 h-16 rounded-xl object-cover bg-[#090909]"
-              />
-            </div>
-            <h1 className="text-lg font-extrabold text-[#6E5118] dark:text-[#E8C76A] font-display">
-              {companyDisplay}
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {userAccount.displayName}
-              {userAccount.username ? ` · @${userAccount.username}` : ''}
-            </p>
-          </div>
-
-          <form onSubmit={handleMpinSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#7A5A1E] dark:text-slate-300 mb-1.5 text-center">
-                {tr(lang, 'Enter MPIN', 'MPIN నమోదు చేయండి')}
-              </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-[#A47D32] absolute left-4 top-1/2 -translate-y-1/2" />
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={6}
-                  autoFocus
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="••••"
-                  className="w-full pl-11 pr-4 py-3 rounded-full border border-[#C69B46]/70 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono-num tracking-[0.4em] text-center text-lg focus:outline-none focus:shadow-[0_0_20px_rgba(198,155,70,0.42)]"
-                />
-              </div>
-              {pinError && (
-                <p className="text-xs text-rose-600 dark:text-rose-400 mt-1.5 text-center">
-                  {pinError}
-                </p>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              disabled={unlocking || pin.length < 4 || cooldownSec > 0}
-              className="w-full py-3 rounded-full bg-gradient-to-r from-[#9E772B] via-[#B88F3E] to-[#8C661E] text-white font-bold text-sm tracking-wider shadow-[0_10px_24px_rgba(154,113,37,0.35)] disabled:opacity-50 transition-opacity cursor-pointer"
-            >
-              {cooldownSec > 0
-                ? tr(lang, `Locked for ${cooldownSec}s`, `${cooldownSec} సెకన్లు వేచి ఉండండి`)
-                : unlocking
-                ? tr(lang, 'Verifying...', 'తనిఖీ చేస్తోంది...')
-                : tr(lang, 'UNLOCK', 'అన్‌లాక్ చేయండి')}
-            </button>
-          </form>
-
-          <button
-            type="button"
-            onClick={() => void logout()}
-            className="w-full mt-3 py-2.5 rounded-full border border-[#C69B46]/55 text-xs font-semibold text-[#7A5A1E] dark:text-[#E5C165] hover:bg-amber-50/70 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            {tr(lang, 'Sign Out', 'సైన్ అవుట్')}
-          </button>
-        </motion.div>
+        </div>
       </div>
-    );
-  }
+
+      <p className="mt-2.5 text-xs sm:text-sm font-extrabold tracking-[0.18em] uppercase text-[#7A5B22] dark:text-[#ECCB73] font-display text-center">
+        {companyDisplay}
+      </p>
+    </motion.div>
+  );
 
   return (
     <div
@@ -440,281 +393,233 @@ export function LoginView() {
         />
       ))}
 
-      {/* 3D Interactive Tilt Login Stage */}
+      {/* 3D Interactive Tilt Stage */}
       <motion.div
         style={{
           rotateX: cardRotateX,
           rotateY: cardRotateY,
           transformStyle: 'preserve-3d',
         }}
-        initial={{ opacity: 0, y: 20, scale: 0.96 }}
+        initial={{ opacity: 0, y: 18, scale: 0.96 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full max-w-[390px] relative z-20 flex flex-col items-center"
+        transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+        className="w-full max-w-[380px] relative z-20 flex flex-col items-center"
       >
-        {/* 3D Floating Sculpted Golden Emblem with Orbital Halo */}
-        <motion.div
-          style={{
-            rotateX: emblemRotateX,
-            rotateY: emblemRotateY,
-            transformStyle: 'preserve-3d',
-          }}
-          animate={{ y: [-5, 4, -5] }}
-          transition={{ duration: 4.6, repeat: Infinity, ease: 'easeInOut' }}
-          className="relative w-48 h-48 sm:w-52 sm:h-52 flex items-center justify-center mb-1"
-        >
-          {/* 3D Tilted Halo Ring */}
-          <motion.div
-            aria-hidden="true"
-            animate={{ rotateZ: 360 }}
-            transition={{ duration: 22, repeat: Infinity, ease: 'linear' }}
-            className="absolute inset-2 rounded-full border-2 border-[#E2BC60]/70 shadow-[0_0_32px_rgba(212,175,55,0.45),inset_0_0_20px_rgba(246,219,144,0.35)]"
-          />
-          <motion.div
-            aria-hidden="true"
-            animate={{ rotateZ: -360 }}
-            transition={{ duration: 28, repeat: Infinity, ease: 'linear' }}
-            className="absolute inset-5 rounded-full border border-dashed border-[#C69B46]/55"
-          />
+        {/* ============================================================
+            MODE 1: MPIN-ONLY UNLOCK SCREEN
+            (Shown automatically on every app open once MPIN is enabled —
+            never asks to sign in with Google again and again!)
+           ============================================================ */}
+        {isMpinMode && userAccount ? (
+          <div className="w-full flex flex-col items-center">
+            {renderGoldenMedallion(true)}
 
-          {/* Seamless Animated Emblem Video / Crest */}
-          <div className="relative z-10 w-44 h-44 sm:w-48 sm:h-48 flex items-center justify-center [mask-image:radial-gradient(circle,black_64%,transparent_100%)]">
-            <video
-              src={BACKGROUND_VIDEO_URL}
-              poster={WATERMARK_EMBLEM_URL}
-              autoPlay
-              loop
-              muted
-              playsInline
-              aria-label={companyDisplay}
-              className="w-full h-full object-contain mix-blend-multiply dark:mix-blend-screen dark:invert dark:hue-rotate-180 saturate-[1.35] contrast-[1.08]"
-            />
-          </div>
-        </motion.div>
+            <div className="text-center mb-4">
+              <h1 className="text-2xl font-extrabold tracking-[0.06em] text-[#7A5B22] dark:text-[#ECCB73] font-display leading-tight">
+                {tr(lang, 'ENTER MPIN', 'MPIN నమోదు చేయండి')}
+              </h1>
+              <p className="text-xs font-semibold text-[#6B5B45] dark:text-slate-300 mt-1 flex items-center justify-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>{userAccount.displayName}</span>
+              </p>
+            </div>
 
-        {/* WELCOME Headline & Subtitle */}
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.12, duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-          className="text-center mb-5"
-        >
-          <h1 className="text-[28px] sm:text-[31px] font-extrabold tracking-[0.06em] text-[#7A5B22] dark:text-[#ECCB73] font-display leading-tight">
-            {tr(lang, 'WELCOME', 'స్వాగతం')}
-          </h1>
-          <p className="text-sm font-medium text-[#6B5B45] dark:text-slate-300 mt-1">
-            {tr(lang, 'Login to your account', 'మీ ఖాతాలో లాగిన్ అవ్వండి')}
-          </p>
-        </motion.div>
-
-        {/* Error Feedback */}
-        <AnimatePresence>
-          {displayedError && (
+            {/* Glowing Golden MPIN Indicator Dots */}
             <motion.div
-              initial={{ opacity: 0, y: -6, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -6 }}
-              className="w-full mb-4 rounded-2xl border border-rose-300/80 dark:border-rose-900/70 bg-rose-50/95 dark:bg-rose-950/50 p-3 text-xs text-rose-700 dark:text-rose-300 space-y-1.5 shadow-sm"
+              key={pinShakeKey}
+              animate={pinShakeKey > 0 ? { x: [0, -10, 10, -7, 7, 0] } : { x: 0 }}
+              transition={{ duration: 0.36 }}
+              className="flex items-center justify-center gap-3.5 my-2"
             >
-              <p className="leading-relaxed font-medium">{displayedError}</p>
-              {needsProviderEnable && (
-                <a
-                  href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-bold underline text-[#7A5B22] dark:text-[#ECCB73]"
-                >
-                  {tr(lang, 'Open Firebase Authentication Providers →', 'Firebase Authentication తెరవండి →')}
-                </a>
-              )}
-              {firebaseUser && (
-                <button
-                  type="button"
-                  onClick={() => void logout()}
-                  className="inline-flex items-center gap-1.5 font-semibold underline cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  {tr(lang, 'Sign out', 'సైన్ అవుట్')} ({firebaseUser.email})
-                </button>
-              )}
+              {Array.from({ length: Math.max(expectedPinLen, pin.length) }).map((_, idx) => {
+                const filled = idx < pin.length;
+                return (
+                  <motion.div
+                    key={idx}
+                    animate={filled ? { scale: [1, 1.24, 1.08] } : { scale: 1 }}
+                    transition={{ duration: 0.16 }}
+                    className={`w-4 h-4 rounded-full border-2 transition-colors ${
+                      filled
+                        ? 'bg-gradient-to-br from-[#D4AF37] to-[#8C661E] border-[#9A7125] shadow-[0_0_16px_rgba(212,175,55,0.85)]'
+                        : 'bg-white/80 dark:bg-slate-900/80 border-[#C69B46]/65'
+                    }`}
+                  />
+                );
+              })}
             </motion.div>
-          )}
-        </AnimatePresence>
 
-        {/* Pill Form Matching Golden Luxury Layout */}
-        <motion.form
-          onSubmit={handlePasswordSignIn}
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.18, duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full space-y-3.5"
-        >
-          {/* User ID Pill Input with Golden Focus Glow */}
-          <motion.div
-            animate={focusedField === 'id' ? { scale: 1.015 } : { scale: 1 }}
-            transition={{ duration: 0.18 }}
-            className={`relative rounded-full transition-shadow duration-200 ${
-              focusedField === 'id'
-                ? 'shadow-[0_0_0_2px_rgba(212,175,55,0.55),0_0_24px_rgba(212,175,55,0.45)]'
-                : 'shadow-[0_4px_14px_rgba(122,91,34,0.08)]'
-            }`}
-          >
-            <User className="w-[18px] h-[18px] text-[#9A7A3A] dark:text-[#D9B65B] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              required
-              autoComplete="username"
-              autoCapitalize="none"
-              autoCorrect="off"
-              value={identifier}
-              onFocus={() => setFocusedField('id')}
-              onBlur={() => setFocusedField((f) => (f === 'id' ? null : f))}
-              onChange={(e) => setIdentifier(e.target.value)}
-              placeholder={tr(lang, 'User ID', 'యూజర్ ఐడి')}
-              aria-label={tr(lang, 'User ID', 'యూజర్ ఐడి')}
-              className="w-full pl-11 pr-5 py-3.5 rounded-full border border-[#B89246]/80 dark:border-[#C9A048]/60 bg-white/95 dark:bg-slate-900/90 text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
-            />
-          </motion.div>
+            {/* Status / Error Line */}
+            <div className="min-h-[22px] mt-1 mb-3 text-center">
+              {unlocking ? (
+                <p className="text-xs font-bold text-[#8F6B24] dark:text-[#ECCB73]">
+                  {tr(lang, 'Unlocking...', 'అన్‌లాక్ అవుతోంది...')}
+                </p>
+              ) : cooldownSec > 0 ? (
+                <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                  {tr(lang, `Locked for ${cooldownSec}s`, `${cooldownSec} సెకన్లు వేచి ఉండండి`)}
+                </p>
+              ) : pinError ? (
+                <p className="text-xs font-bold text-rose-600 dark:text-rose-400">{pinError}</p>
+              ) : (
+                <p className="text-[11px] text-[#8C7B63] dark:text-slate-400">
+                  {tr(
+                    lang,
+                    `Enter your ${expectedPinLen}-digit MPIN to continue`,
+                    `కొనసాగడానికి మీ ${expectedPinLen} అంకెల MPIN నమోదు చేయండి`,
+                  )}
+                </p>
+              )}
+            </div>
 
-          {/* Password Pill Input with Golden Focus Glow */}
-          <motion.div
-            animate={focusedField === 'pwd' ? { scale: 1.015 } : { scale: 1 }}
-            transition={{ duration: 0.18 }}
-            className={`relative rounded-full transition-shadow duration-200 ${
-              focusedField === 'pwd'
-                ? 'shadow-[0_0_0_2px_rgba(212,175,55,0.55),0_0_24px_rgba(212,175,55,0.45)]'
-                : 'shadow-[0_4px_14px_rgba(122,91,34,0.08)]'
-            }`}
-          >
-            <Lock className="w-[18px] h-[18px] text-[#9A7A3A] dark:text-[#D9B65B] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type={showPassword ? 'text' : 'password'}
-              required
-              autoComplete="current-password"
-              value={password}
-              onFocus={() => setFocusedField('pwd')}
-              onBlur={() => setFocusedField((f) => (f === 'pwd' ? null : f))}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={tr(lang, 'Password', 'పాస్‌వర్డ్')}
-              aria-label={tr(lang, 'Password', 'పాస్‌వర్డ్')}
-              className="w-full pl-11 pr-12 py-3.5 rounded-full border border-[#B89246]/80 dark:border-[#C9A048]/60 bg-white/95 dark:bg-slate-900/90 text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
-            />
+            {/* Tactile 3D Golden Numeric Keypad */}
+            <div className="w-full max-w-[300px] grid grid-cols-3 gap-3 mb-4">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                <motion.button
+                  key={digit}
+                  type="button"
+                  whileTap={{ scale: 0.92 }}
+                  disabled={unlocking || cooldownSec > 0}
+                  onClick={() => handlePadDigit(digit)}
+                  className="h-14 rounded-2xl border border-[#D4AF37]/50 bg-white/90 dark:bg-slate-900/90 hover:bg-[#FFF9EB] dark:hover:bg-slate-800 text-xl font-extrabold font-mono-num text-[#5E4312] dark:text-[#F0D17B] shadow-[0_6px_18px_rgba(122,91,34,0.12)] active:shadow-inner transition-colors disabled:opacity-40 cursor-pointer"
+                >
+                  {digit}
+                </motion.button>
+              ))}
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                disabled={unlocking || pin.length === 0}
+                onClick={handlePadClear}
+                className="h-14 rounded-2xl border border-[#DFD2B8] dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-xs font-bold text-[#8C7B63] dark:text-slate-400 hover:text-[#7A5B22] dark:hover:text-[#ECCB73] disabled:opacity-40 cursor-pointer"
+              >
+                {tr(lang, 'Clear', 'క్లియర్')}
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                disabled={unlocking || cooldownSec > 0}
+                onClick={() => handlePadDigit('0')}
+                className="h-14 rounded-2xl border border-[#D4AF37]/50 bg-white/90 dark:bg-slate-900/90 hover:bg-[#FFF9EB] dark:hover:bg-slate-800 text-xl font-extrabold font-mono-num text-[#5E4312] dark:text-[#F0D17B] shadow-[0_6px_18px_rgba(122,91,34,0.12)] active:shadow-inner transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                0
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                disabled={unlocking || pin.length === 0}
+                onClick={handlePadBackspace}
+                aria-label={tr(lang, 'Backspace', 'తొలగించు')}
+                className="h-14 rounded-2xl border border-[#DFD2B8] dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-[#7A5B22] dark:text-[#ECCB73] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+              >
+                <Delete className="w-5 h-5" />
+              </motion.button>
+            </div>
+
+            {pin.length >= 4 && pin.length !== expectedPinLen && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                disabled={unlocking || cooldownSec > 0}
+                onClick={() => void verifyMpinValue(pin)}
+                className="w-full max-w-[300px] mb-3 py-3 rounded-full bg-gradient-to-r from-[#8F6B24] via-[#B48A37] to-[#8C6720] text-white font-extrabold text-sm tracking-[0.1em] shadow-[0_10px_24px_rgba(143,107,36,0.35)] cursor-pointer"
+              >
+                {tr(lang, 'UNLOCK', 'అన్‌లాక్')}
+              </motion.button>
+            )}
+
+            {/* Discreet Recovery Option Only If Needed */}
             <button
               type="button"
-              onClick={() => setShowPassword((v) => !v)}
-              aria-label={tr(lang, 'Toggle password visibility', 'పాస్‌వర్డ్ చూపు/దాచు')}
-              className="absolute right-4 top-1/2 -translate-y-1/2 text-[#9A7A3A] dark:text-[#D9B65B] hover:opacity-80 cursor-pointer"
+              disabled={googleSigningIn}
+              onClick={handleGoogleSignIn}
+              className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-[#7A5B22] dark:text-[#ECCB73] hover:underline disabled:opacity-50 cursor-pointer"
             >
-              {showPassword ? <EyeOff className="w-[18px] h-[18px]" /> : <Eye className="w-[18px] h-[18px]" />}
+              <KeyRound className="w-3.5 h-3.5" />
+              {googleSigningIn
+                ? tr(lang, 'Connecting to Google...', 'గూగుల్‌కు కనెక్ట్ అవుతోంది...')
+                : tr(lang, 'Forgot MPIN? Verify with Google', 'MPIN మర్చిపోయారా? గూగుల్‌తో లాగిన్')}
             </button>
-          </motion.div>
+          </div>
+        ) : (
+          /* ============================================================
+             MODE 2: FIRST-TIME GOOGLE SIGN-IN ONLY
+             (Clean, 3D Golden Luxury — zero username/password clutter)
+             ============================================================ */
+          <div className="w-full flex flex-col items-center">
+            {renderGoldenMedallion(false)}
 
-          {/* Metallic Gold LOGIN Pill Button with 3D Sheen Sweep */}
-          <motion.button
-            type="submit"
-            whileHover={{ y: -2, scale: 1.01 }}
-            whileTap={{ scale: 0.975 }}
-            disabled={signingIn || googleSigningIn || loginCooldownSec > 0}
-            className="relative overflow-hidden w-full py-3.5 px-6 rounded-full bg-gradient-to-r from-[#8F6B24] via-[#B48A37] to-[#8C6720] text-white font-extrabold text-sm tracking-[0.12em] shadow-[0_12px_28px_rgba(143,107,36,0.38)] hover:shadow-[0_16px_32px_rgba(143,107,36,0.48)] transition-shadow disabled:opacity-60 cursor-pointer"
-          >
-            <span
-              aria-hidden="true"
-              className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none ucw-btn-sheen"
-            />
-            <span className="relative z-10">
-              {loginCooldownSec > 0
-                ? tr(lang, `LOCKED (${loginCooldownSec}s)`, `${loginCooldownSec} సెకన్లు వేచి ఉండండి`)
-                : signingIn
-                ? tr(lang, 'SIGNING IN...', 'లాగిన్ అవుతోంది...')
-                : tr(lang, 'LOGIN', 'లాగిన్')}
-            </span>
-          </motion.button>
-        </motion.form>
-
-        {/* Forgot Password Link */}
-        <button
-          type="button"
-          onClick={() => setShowForgotModal(true)}
-          className="mt-3 text-xs font-semibold text-[#6B5B45] dark:text-slate-300 hover:text-[#7A5B22] dark:hover:text-[#ECCB73] transition-colors cursor-pointer"
-        >
-          {tr(lang, 'Forgot Password?', 'పాస్‌వర్డ్ మర్చిపోయారా?')}
-        </button>
-
-        {/* Hairline OR Divider */}
-        <div className="w-full my-4 flex items-center gap-3 text-xs font-medium text-[#8C7B63] dark:text-slate-400">
-          <div className="h-px flex-1 bg-[#D6C7AA] dark:bg-slate-800" />
-          <span>{tr(lang, 'or', 'లేదా')}</span>
-          <div className="h-px flex-1 bg-[#D6C7AA] dark:bg-slate-800" />
-        </div>
-
-        {/* Direct Google Authentication Pill Button */}
-        <motion.button
-          type="button"
-          whileHover={{ y: -2, scale: 1.01 }}
-          whileTap={{ scale: 0.975 }}
-          disabled={googleSigningIn || signingIn}
-          onClick={() => void handleGoogleSignIn()}
-          className="w-full py-3.5 px-5 rounded-full border border-[#B89246]/80 dark:border-[#C9A048]/65 bg-white/95 dark:bg-slate-900/90 hover:bg-[#FFFBF2] dark:hover:bg-slate-800 text-[#2E2518] dark:text-white font-bold text-sm shadow-[0_6px_18px_rgba(122,91,34,0.1)] transition-colors flex items-center justify-center gap-2.5 disabled:opacity-60 cursor-pointer"
-        >
-          <GoogleMark />
-          <span>
-            {googleSigningIn
-              ? tr(lang, 'Connecting to Google...', 'గూగుల్‌కు కనెక్ట్ అవుతోంది...')
-              : tr(lang, 'Continue with Google', 'Continue with Google')}
-          </span>
-        </motion.button>
-      </motion.div>
-
-      {/* Forgot Password / Recovery Modal */}
-      <AnimatePresence>
-        {showForgotModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setShowForgotModal(false)}
-            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
-          >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              onClick={(e) => e.stopPropagation()}
-              className="max-w-sm w-full rounded-3xl border border-[#DFD2B8] dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-4 text-xs"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.1, duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
+              className="text-center mb-6"
             >
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-                <h3 className="text-sm font-extrabold text-[#7A5B22] dark:text-[#ECCB73] font-display">
-                  {tr(lang, 'Reset Password Access', 'పాస్‌వర్డ్ రీసెట్ సహాయం')}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowForgotModal(false)}
-                  aria-label={tr(lang, 'Close', 'మూసివేయి')}
-                  className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                {tr(
-                  lang,
-                  'Admin can sign in directly using Google below and set or change their User ID & Password anytime in My Profile & Login. Staff accounts can request a new password from the Admin.',
-                  'అడ్మిన్ క్రింది గూగుల్ బటన్ ద్వారా నేరుగా లాగిన్ అయ్యి My Profile & Login లో కొత్త యూజర్ ఐడి & పాస్‌వర్డ్ సెట్ చేయవచ్చు. సిబ్బంది కొత్త పాస్‌వర్డ్ కోసం అడ్మిన్‌ను సంప్రదించండి.',
-                )}
+              <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[0.06em] text-[#7A5B22] dark:text-[#ECCB73] font-display leading-tight">
+                {tr(lang, 'WELCOME', 'స్వాగతం')}
+              </h1>
+              <p className="text-sm font-medium text-[#6B5B45] dark:text-slate-300 mt-1">
+                {tr(lang, 'Sign in with Google to continue', 'కొనసాగడానికి గూగుల్‌తో సైన్ ఇన్ చేయండి')}
               </p>
-              <button
-                type="button"
-                disabled={googleSigningIn}
-                onClick={() => void handleGoogleSignIn()}
-                className="w-full py-3 px-4 rounded-full border border-[#B89246] bg-white dark:bg-slate-800 text-[#2E2518] dark:text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer hover:bg-[#FFFBF2] dark:hover:bg-slate-700"
-              >
-                <GoogleMark />
-                <span>{tr(lang, 'Continue with Google', 'గూగుల్‌తో లాగిన్ అవ్వండి')}</span>
-              </button>
             </motion.div>
-          </motion.div>
+
+            {/* Clean Inline Error Banner (No Duplicate Bottom Toast Spam) */}
+            <AnimatePresence>
+              {displayedError && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  className="w-full mb-5 rounded-2xl border border-rose-300/80 dark:border-rose-900/70 bg-rose-50/95 dark:bg-rose-950/50 p-3.5 text-xs text-rose-700 dark:text-rose-300 space-y-2 shadow-sm text-center"
+                >
+                  <p className="leading-relaxed font-medium">{displayedError}</p>
+                  {firebaseUser && (
+                    <button
+                      type="button"
+                      onClick={() => void logout()}
+                      className="inline-flex items-center gap-1.5 font-semibold underline cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      {tr(lang, 'Sign out', 'సైన్ అవుట్')} ({firebaseUser.email})
+                    </button>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Primary 3D Metallic-Bordered Google Sign-In CTA */}
+            <motion.button
+              type="button"
+              whileHover={{ y: -2, scale: 1.015 }}
+              whileTap={{ scale: 0.975 }}
+              disabled={googleSigningIn}
+              onClick={handleGoogleSignIn}
+              className="relative overflow-hidden w-full py-4 px-6 rounded-full border-2 border-[#C69B46] bg-white/95 dark:bg-slate-900/95 hover:bg-[#FFFBF2] dark:hover:bg-slate-800 text-[#2E2518] dark:text-white font-extrabold text-sm sm:text-[15px] shadow-[0_14px_34px_rgba(143,107,36,0.22)] hover:shadow-[0_18px_40px_rgba(143,107,36,0.32)] transition-shadow flex items-center justify-center gap-3 disabled:opacity-60 cursor-pointer"
+            >
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-[#E6C36B]/25 to-transparent pointer-events-none ucw-btn-sheen"
+              />
+              <GoogleMark />
+              <span className="relative z-10">
+                {googleSigningIn
+                  ? tr(lang, 'Signing in with Google...', 'గూగుల్‌తో సైన్ ఇన్ అవుతోంది...')
+                  : tr(lang, 'Continue with Google', 'Continue with Google')}
+              </span>
+            </motion.button>
+
+            <p className="mt-4 text-center text-[11px] font-medium text-[#8C7B63] dark:text-slate-400 leading-relaxed max-w-[300px]">
+              {tr(
+                lang,
+                'Sign in with Google once, then create your 4-digit MPIN for instant unlock on future visits.',
+                'మొదటిసారి మాత్రమే గూగుల్‌తో లాగిన్ అవ్వండి. ఆ తర్వాత ప్రతిసారీ త్వరగా అన్‌లాక్ చేయడానికి 4 అంకెల MPIN సెట్ చేసుకోండి.',
+              )}
+            </p>
+          </div>
         )}
-      </AnimatePresence>
+      </motion.div>
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
   HelpCircle,
   History,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Monitor,
@@ -58,6 +59,7 @@ export function NavigationShell({
     notifications,
     approvalRequests,
     catalogLanguage,
+    lockWithMpin,
     logout,
   } = useApp();
 
@@ -223,14 +225,26 @@ export function NavigationShell({
             </div>
           )}
           <PWAInstallButton variant="compact" collapsed={collapsed} />
-          <button
-            type="button"
-            onClick={() => void logout()}
-            className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <LogOut className="w-4 h-4 shrink-0" />
-            {!collapsed && <span>{tr(lang, 'Sign Out', 'లాగ్ అవుట్')}</span>}
-          </button>
+          {userAccount?.mpinEnabled ? (
+            <button
+              type="button"
+              onClick={lockWithMpin}
+              className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-semibold text-[#8F6B24] dark:text-[#ECCB73] hover:bg-amber-50 dark:hover:bg-amber-500/15 transition-colors whitespace-nowrap cursor-pointer"
+              title={collapsed ? tr(lang, 'Lock App (MPIN)', 'MPIN లాక్') : undefined}
+            >
+              <Lock className="w-4 h-4 shrink-0" />
+              {!collapsed && <span>{tr(lang, 'Lock App (MPIN)', 'యాప్ లాక్ (MPIN)')}</span>}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              {!collapsed && <span>{tr(lang, 'Sign Out', 'లాగ్ అవుట్')}</span>}
+            </button>
+          )}
         </div>
       </motion.aside>
 
@@ -305,14 +319,28 @@ export function NavigationShell({
 
             <div className="mt-2 pt-2 border-t border-[#EAE2D7] dark:border-slate-800 space-y-1.5">
               <PWAInstallButton variant="compact" />
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="w-full flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>{tr(lang, 'Sign Out', 'లాగ్ అవుట్')}</span>
-              </button>
+              {userAccount?.mpinEnabled ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    lockWithMpin();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold text-[#8F6B24] dark:text-[#ECCB73] hover:bg-amber-50 dark:hover:bg-amber-500/15 cursor-pointer"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>{tr(lang, 'Lock App (MPIN)', 'యాప్ లాక్ (MPIN)')}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  className="w-full flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>{tr(lang, 'Sign Out', 'లాగ్ అవుట్')}</span>
+                </button>
+              )}
             </div>
           </motion.div>
         </div>

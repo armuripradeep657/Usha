@@ -9,11 +9,13 @@ import React, {
 } from 'react';
 import {
   EmailAuthProvider,
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   getRedirectResult,
   linkWithCredential,
   onAuthStateChanged,
   reauthenticateWithPopup,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -646,12 +648,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       setAuthError(null);
 
-      if (!fbUser.emailVerified || !fbUser.email) {
+      if (!fbUser.email) {
         setAccessDeniedReason(
           tr(
             langRef.current,
-            'Please verify your Google account email before continuing.',
-            'దయచేసి కొనసాగే ముందు మీ గూగుల్ ఖాతా ఇమెయిల్‌ను ధృవీకరించండి.',
+            'Your Google account is missing an email address. Please try signing in again.',
+            'మీ గూగుల్ ఖాతాలో ఇమెయిల్ లేదు. దయచేసి మళ్ళీ సైన్ ఇన్ చేయండి.',
           ),
         );
         setLoadingData(false);
@@ -771,6 +773,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             }
           }
         } else if (isBootOwner) {
+          if (!fbUser.emailVerified) {
+            setAccessDeniedReason(
+              tr(
+                langRef.current,
+                'Tap "Continue with Google" once to activate your owner account, then set your 4-digit MPIN for quick unlock.',
+                'మీ అడ్మిన్ ఖాతాను యాక్టివేట్ చేయడానికి "Continue with Google" నొక్కండి, ఆ తర్వాత త్వరిత అన్‌లాక్ కోసం 4 అంకెల MPIN సెట్ చేయండి.',
+              ),
+            );
+            setLoadingData(false);
+            setAuthReady(true);
+            return;
+          }
           // Bootstrap owner / co-owner account & Usha Cement Work business
           const bizRef = doc(db, 'businesses', DEFAULT_BUSINESS_ID);
           const bizSnap = await getDoc(bizRef);
@@ -1215,7 +1229,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAccessDeniedReason(null);
     const l = langRef.current;
     try {
-      await signInWithPopup(auth, googleProvider);
+      // Must be called synchronously inside the click handler (no await before it) so mobile browsers allow the Google popup
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred?.user?.uid) {
+        try {
+          sessionStorage.setItem('ucw_mpin_unlocked', cred.user.uid);
+        } catch {
+          // ignore storage errors
+        }
+        setIsMpinLocked(false);
+      }
       pushToast({
         type: 'success',
         title: tr(l, 'Signed in with Google', 'గూగుల్‌తో విజయవంతంగా సైన్ ఇన్ అయ్యారు'),
@@ -1235,8 +1258,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         friendly = tr(
           l,
-          'Google sign-in window was closed before completing login. Please try again.',
-          'లాగిన్ పూర్తి కాకముందే గూగుల్ విండో మూసివేయబడింది. దయచేసి మళ్ళీ ప్రయత్నించండి.',
+          'Google sign-in window was closed before completing login. Tap Continue with Google to try again.',
+          'లాగిన్ పూర్తి కాకముందే గూగుల్ విండో మూసివేయబడింది. మళ్ళీ Continue with Google నొక్కండి.',
         );
       } else if (code === 'auth/unauthorized-domain') {
         friendly = tr(
@@ -1258,11 +1281,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         );
       }
       setAuthError(friendly);
-      pushToast({
-        type: 'error',
-        title: tr(l, 'Sign-In Error', 'సైన్-ఇన్ లోపం'),
-        message: friendly,
-      });
+      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        pushToast({
+          type: 'error',
+          title: tr(l, 'Sign-In Error', 'సైన్-ఇన్ లోపం'),
+          message: friendly,
+        });
+      }
       throw err;
     }
   }, [pushToast]);
@@ -1327,7 +1352,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
-        await signInWithEmailAndPassword(auth, resolvedEmail, password);
+        await setPersistence(auth, browserLocalPersistence).catch(() => undefined);
+        const cred = await signInWithEmailAndPassword(auth, resolvedEmail, password);
+        if (cred?.user?.uid) {
+          try {
+            sessionStorage.setItem('ucw_mpin_unlocked', cred.user.uid);
+          } catch {
+            // ignore storage errors
+          }
+          setIsMpinLocked(false);
+        }
         pushToast({
           type: 'success',
           title: tr(l, 'Signed in successfully', 'విజయవంతంగా సైన్ ఇన్ అయ్యారు'),
@@ -1774,8 +1808,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setUserMpin = useCallback(
     async (pin: string) => {
       if (!firebaseUser || !userAccount) return;
+      const cleanPin = pin.replace(/\D/g, '');
+      if (cleanPin.length < 4 || cleanPin.length > 6) {
+        pushToast({
+          type: 'error',
+          title: tr(langRef.current, 'Enter a 4 to 6 digit MPIN', '4 నుండి 6 అంకెల MPIN నమోదు చేయండి'),
+        });
+        throw new Error('MPIN must be 4 to 6 digits.');
+      }
       try {
-        const { hash, salt } = await hashSecret(pin);
+        const { hash, salt } = await hashSecret(cleanPin);
         await updateDoc(doc(db, 'users', firebaseUser.uid), {
           mpinHash: hash,
           mpinSalt: salt,
@@ -1783,10 +1825,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           mpinUpdatedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        sessionStorage.setItem('ucw_mpin_unlocked', firebaseUser.uid);
+        setUserAccount((prev) =>
+          prev ? { ...prev, mpinHash: hash, mpinSalt: salt, mpinEnabled: true } : prev,
+        );
+        try {
+          sessionStorage.setItem('ucw_mpin_unlocked', firebaseUser.uid);
+          localStorage.setItem(`ucw_mpin_len_${firebaseUser.uid}`, String(cleanPin.length));
+        } catch {
+          // ignore storage errors
+        }
         pushToast({
           type: 'success',
-          title: tr(langRef.current, 'Quick-Lock MPIN enabled', 'క్విక్-లాక్ MPIN ఆన్ చేయబడింది'),
+          title: tr(
+            langRef.current,
+            'MPIN enabled! Next time open directly with your MPIN.',
+            'MPIN యాక్టివేట్ అయింది! ఇకపై నేరుగా MPIN తో ఓపెన్ చేయవచ్చు.',
+          ),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
@@ -1805,6 +1859,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         mpinUpdatedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      setUserAccount((prev) =>
+        prev ? { ...prev, mpinHash: '', mpinSalt: '', mpinEnabled: false } : prev,
+      );
+      try {
+        localStorage.removeItem(`ucw_mpin_len_${firebaseUser.uid}`);
+      } catch {
+        // ignore
+      }
       setIsMpinLocked(false);
       pushToast({
         type: 'info',

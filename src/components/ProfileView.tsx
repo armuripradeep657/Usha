@@ -1,18 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   CheckCircle2,
-  ExternalLink,
-  Eye,
-  EyeOff,
   KeyRound,
   Lock,
   LogOut,
   ShieldCheck,
-  User,
   UserCheck,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { FIREBASE_PROJECT_ID } from '../firebase';
 import { formatDateTime } from '../utils/format';
 import { tr, translateStatus } from '../utils/i18n';
 
@@ -23,7 +18,6 @@ export function ProfileView() {
     devices,
     currentDeviceId,
     catalogLanguage,
-    setOwnUsernameAndPassword,
     setUserMpin,
     disableUserMpin,
     lockWithMpin,
@@ -32,71 +26,17 @@ export function ProfileView() {
   } = useApp();
 
   const lang = catalogLanguage;
-  const [usernameInput, setUsernameInput] = useState(userAccount?.username || '');
-  const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPwd, setConfirmPwd] = useState('');
-  const [showPwd, setShowPwd] = useState(false);
-  const [savingCreds, setSavingCreds] = useState(false);
-  const [credError, setCredError] = useState('');
-  const [needsConsoleEnable, setNeedsConsoleEnable] = useState(false);
 
   const [newMpin, setNewMpin] = useState('');
+  const [confirmMpin, setConfirmMpin] = useState('');
+  const [mpinError, setMpinError] = useState('');
+  const [savingMpin, setSavingMpin] = useState(false);
+
   const [reqName, setReqName] = useState(userAccount?.displayName || '');
   const [reqPhone, setReqPhone] = useState(userAccount?.phoneNumber || '');
   const [reqReason, setReqReason] = useState('');
 
-  useEffect(() => {
-    if (userAccount?.username) {
-      setUsernameInput(userAccount.username);
-    }
-  }, [userAccount?.username]);
-
   if (!userAccount) return null;
-
-  const handleSaveCredentials = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCredError('');
-    const cleanUname = usernameInput.trim().toLowerCase().replace(/^@+/, '');
-    if (!/^[a-z0-9._-]{3,40}$/.test(cleanUname)) {
-      setCredError(
-        tr(
-          lang,
-          'Username must be 3–40 characters (lowercase letters, numbers, dots, underscores, or hyphens).',
-          'యూజర్‌నేమ్ 3–40 అక్షరాలు (a-z, 0-9, ., _, -) కలిగి ఉండాలి.',
-        ),
-      );
-      return;
-    }
-    if (!userAccount.passwordEnabled && passwordInput.trim().length < 6) {
-      setCredError(
-        tr(lang, 'Please enter a password of at least 6 characters.', 'కనీసం 6 అక్షరాల పాస్‌వర్డ్ నమోదు చేయండి.'),
-      );
-      return;
-    }
-    if (passwordInput.trim().length > 0 && passwordInput !== confirmPwd) {
-      setCredError(tr(lang, 'Passwords do not match.', 'రెండు పాస్‌వర్డ్‌లు ఒకేలా లేవు.'));
-      return;
-    }
-
-    setSavingCreds(true);
-    setNeedsConsoleEnable(false);
-    try {
-      const result = await setOwnUsernameAndPassword({
-        username: cleanUname,
-        password: passwordInput.trim() || undefined,
-      });
-      if (result.needsConsoleEnable) {
-        setNeedsConsoleEnable(true);
-      } else {
-        setPasswordInput('');
-        setConfirmPwd('');
-      }
-    } catch (err) {
-      setCredError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingCreds(false);
-    }
-  };
 
   return (
     <div className="space-y-5 max-w-4xl mx-auto">
@@ -113,11 +53,6 @@ export function ProfileView() {
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-cyan-500/15 text-[#0A2240] dark:text-cyan-300">
                 {translateStatus(userAccount.role, lang)}
               </span>
-              {userAccount.username && (
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
-                  @{userAccount.username}
-                </span>
-              )}
             </div>
             <p className="text-xs text-slate-500">{userAccount.email}</p>
             {userAccount.phoneNumber && (
@@ -133,10 +68,10 @@ export function ProfileView() {
             <button
               type="button"
               onClick={lockWithMpin}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#C69B46] text-[#7A5B22] dark:text-[#ECCB73] text-xs font-semibold cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5" />
-              {tr(lang, 'Quick-Lock Screen', 'స్క్రీన్ లాక్ చేయి')}
+              {tr(lang, 'Lock App (MPIN)', 'యాప్ లాక్ (MPIN)')}
             </button>
           )}
           <button
@@ -150,139 +85,118 @@ export function ProfileView() {
         </div>
       </div>
 
-      {/* Username & Password Login Card */}
-      <form
-        onSubmit={handleSaveCredentials}
-        className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 shadow-xs space-y-4 text-xs"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h4 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
-              <User className="w-4 h-4 text-[#1D4ED8] dark:text-cyan-400" />
-              {tr(lang, 'Username & Password Login', 'యూజర్‌నేమ్ & పాస్‌వర్డ్ లాగిన్')}
-            </h4>
-            <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-              {tr(
-                lang,
-                'Set or update your login username and password so you can sign in from any phone or computer without Google.',
-                'గూగుల్ అవసరం లేకుండా ఏ ఫోన్ లేదా కంప్యూటర్ నుండైనా లాగిన్ అవ్వడానికి మీ యూజర్‌నేమ్ & పాస్‌వర్డ్ ఇక్కడ సెట్ చేయండి.',
-              )}
-            </p>
-          </div>
-          <span
-            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-              userAccount.passwordEnabled && userAccount.username
-                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-            }`}
-          >
-            {userAccount.passwordEnabled && userAccount.username
-              ? tr(lang, `Active: @${userAccount.username}`, `యాక్టివ్: @${userAccount.username}`)
-              : tr(lang, 'Not Set Yet', 'ఇంకా సెట్ చేయలేదు')}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-              {tr(lang, 'Username *', 'యూజర్‌నేమ్ *')}
-            </label>
-            <input
-              type="text"
-              required
-              autoCapitalize="none"
-              autoCorrect="off"
-              value={usernameInput}
-              onChange={(e) => setUsernameInput(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
-              placeholder={tr(lang, 'e.g. usha or pradeep', 'ఉదా. usha లేదా pradeep')}
-              className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-mono"
-            />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-              {userAccount.passwordEnabled
-                ? tr(lang, 'New Password (optional)', 'కొత్త పాస్‌వర్డ్ (ఐచ్ఛికం)')
-                : tr(lang, 'Password (min 6 chars) *', 'పాస్‌వర్డ్ (కనీసం 6 అక్షరాలు) *')}
-            </label>
-            <div className="relative">
-              <input
-                type={showPwd ? 'text' : 'password'}
-                required={!userAccount.passwordEnabled}
-                minLength={6}
-                autoComplete="new-password"
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder={tr(lang, 'Min 6 characters', 'కనీసం 6 అక్షరాలు')}
-                className="w-full pl-3 pr-9 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPwd((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer"
-              >
-                {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-              {tr(lang, 'Confirm Password', 'పాస్‌వర్డ్ నిర్ధారించండి')}
-            </label>
-            <input
-              type={showPwd ? 'text' : 'password'}
-              required={passwordInput.trim().length > 0 || !userAccount.passwordEnabled}
-              autoComplete="new-password"
-              value={confirmPwd}
-              onChange={(e) => setConfirmPwd(e.target.value)}
-              placeholder={tr(lang, 'Re-enter password', 'మళ్ళీ నమోదు చేయండి')}
-              className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
-            />
-          </div>
-        </div>
-
-        {credError && (
-          <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{credError}</p>
-        )}
-
-        {needsConsoleEnable && (
-          <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-amber-900 dark:text-amber-200 space-y-1.5">
-            <p className="font-bold">
-              {tr(
-                lang,
-                'Username reserved! Enable "Email/Password" in Firebase Console to activate password sign-in:',
-                'యూజర్‌నేమ్ సేవ్ అయింది! పాస్‌వర్డ్ లాగిన్ యాక్టివేట్ చేయడానికి Firebase Console లో "Email/Password" ఆన్ చేయండి:',
-              )}
-            </p>
-            <a
-              href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 font-bold underline text-[#0A2240] dark:text-cyan-300"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              {tr(lang, 'Open Firebase Authentication Providers', 'Firebase Authentication తెరవండి')}
-            </a>
-          </div>
-        )}
-
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={savingCreds}
-            className="px-5 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-bold disabled:opacity-50 cursor-pointer"
-          >
-            {savingCreds
-              ? tr(lang, 'Saving...', 'సేవ్ అవుతోంది...')
-              : needsConsoleEnable
-              ? tr(lang, 'Retry & Activate Password', 'మళ్ళీ ప్రయత్నించి యాక్టివేట్ చేయి')
-              : tr(lang, 'Save Username & Password', 'యూజర్‌నేమ్ & పాస్‌వర్డ్ సేవ్ చేయి')}
-          </button>
-        </div>
-      </form>
-
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        {/* MPIN Security (Primary Quick-Unlock Card) */}
+        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 space-y-4 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#B48A37] dark:text-[#ECCB73]" />
+              {tr(lang, 'Quick-Unlock MPIN', 'క్విక్-అన్‌లాక్ MPIN')}
+            </h4>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                userAccount.mpinEnabled
+                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              {userAccount.mpinEnabled
+                ? tr(lang, 'MPIN Active', 'MPIN యాక్టివ్')
+                : tr(lang, 'Not Enabled', 'ఆఫ్‌లో ఉంది')}
+            </span>
+          </div>
+          <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+            {tr(
+              lang,
+              'Sign in with Google only once. When MPIN is enabled, opening the app shows your 4-digit MPIN screen first so you unlock immediately without signing in with Google again.',
+              'మొదటిసారి మాత్రమే గూగుల్‌తో సైన్ ఇన్ చేయండి. MPIN ఆన్ చేసిన తర్వాత, యాప్ ఓపెన్ చేసిన ప్రతిసారీ నేరుగా 4 అంకెల MPIN మాత్రమే అడుగుతుంది — మళ్ళీ మళ్ళీ గూగుల్ లాగిన్ అవసరం లేదు.',
+            )}
+          </p>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setMpinError('');
+              const clean = newMpin.replace(/\D/g, '');
+              if (clean.length < 4 || clean.length > 6) {
+                setMpinError(
+                  tr(lang, 'Enter a 4 to 6 digit MPIN.', '4 నుండి 6 అంకెల MPIN నమోదు చేయండి.'),
+                );
+                return;
+              }
+              if (clean !== confirmMpin.replace(/\D/g, '')) {
+                setMpinError(tr(lang, 'MPINs do not match.', 'రెండు MPIN లు ఒకేలా లేవు.'));
+                return;
+              }
+              setSavingMpin(true);
+              try {
+                await setUserMpin(clean);
+                setNewMpin('');
+                setConfirmMpin('');
+              } catch (err) {
+                setMpinError(err instanceof Error ? err.message : String(err));
+              } finally {
+                setSavingMpin(false);
+              }
+            }}
+            className="space-y-2.5"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                value={newMpin}
+                onChange={(e) => setNewMpin(e.target.value.replace(/\D/g, ''))}
+                placeholder={tr(lang, '4-digit MPIN', '4 అంకెల MPIN')}
+                className="w-full px-3 py-2.5 rounded-xl border border-[#DFD2B8] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-mono-num tracking-[0.25em]"
+              />
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                value={confirmMpin}
+                onChange={(e) => setConfirmMpin(e.target.value.replace(/\D/g, ''))}
+                placeholder={tr(lang, 'Confirm MPIN', 'MPIN నిర్ధారించండి')}
+                className="w-full px-3 py-2.5 rounded-xl border border-[#DFD2B8] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-mono-num tracking-[0.25em]"
+              />
+            </div>
+            {mpinError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{mpinError}</p>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={savingMpin || newMpin.length < 4}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#8F6B24] to-[#B48A37] text-white font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {savingMpin
+                  ? tr(lang, 'Saving...', 'సేవ్ అవుతోంది...')
+                  : userAccount.mpinEnabled
+                  ? tr(lang, 'Update MPIN', 'MPIN మార్చు')
+                  : tr(lang, 'Enable MPIN', 'MPIN ఆన్ చేయి')}
+              </button>
+              {userAccount.mpinEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={lockWithMpin}
+                    className="px-3.5 py-2 rounded-xl border border-[#C69B46] text-[#7A5B22] dark:text-[#ECCB73] font-semibold cursor-pointer"
+                  >
+                    {tr(lang, 'Lock Now', 'ఇప్పుడే లాక్ చేయి')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void disableUserMpin()}
+                    className="text-rose-600 dark:text-rose-400 font-semibold hover:underline ml-auto cursor-pointer"
+                  >
+                    {tr(lang, 'Disable MPIN', 'MPIN తీసివేయి')}
+                  </button>
+                </>
+              )}
+            </div>
+          </form>
+        </div>
+
         {/* Role & Permissions */}
         <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 space-y-3 text-xs">
           <h4 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
@@ -325,52 +239,6 @@ export function ProfileView() {
               </span>
             </div>
           ))}
-        </div>
-
-        {/* MPIN Security */}
-        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 space-y-4 text-xs">
-          <h4 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-[#1D4ED8] dark:text-cyan-400" />
-            {tr(lang, 'Terminal MPIN Lock', 'టెర్మినల్ MPIN లాక్')}
-          </h4>
-          <p className="text-slate-500">
-            {tr(
-              lang,
-              'Secure this terminal with a 4 or 6-digit PBKDF2-hashed MPIN when stepping away from the billing desk.',
-              'బిల్లింగ్ డెస్క్ నుండి దూరంగా వెళ్ళేటప్పుడు 4 లేదా 6 అంకెల MPIN తో ఈ పరికరాన్ని సురక్షితంగా ఉంచండి.',
-            )}
-          </p>
-          <div className="flex gap-2">
-            <input
-              type="password"
-              inputMode="numeric"
-              maxLength={6}
-              value={newMpin}
-              onChange={(e) => setNewMpin(e.target.value.replace(/\D/g, ''))}
-              placeholder={tr(lang, 'Enter 4–6 digit MPIN', '4–6 అంకెల MPIN నమోదు చేయండి')}
-              className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num"
-            />
-            <button
-              type="button"
-              disabled={newMpin.length < 4}
-              onClick={async () => {
-                await setUserMpin(newMpin);
-                setNewMpin('');
-              }}
-              className="px-4 py-2 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-semibold disabled:opacity-50 cursor-pointer"
-            >
-              {tr(lang, 'Save MPIN', 'MPIN సేవ్ చేయి')}
-            </button>
-          </div>
-          {userAccount.mpinEnabled && (
-            <button
-              type="button"
-              onClick={() => void disableUserMpin()}
-              className="text-rose-600 font-semibold hover:underline cursor-pointer"
-            >
-              {tr(lang, 'Disable MPIN Lock', 'MPIN లాక్ తీసివేయి')}
-            </button>
-          )}
         </div>
       </div>
 
