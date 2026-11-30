@@ -1,9 +1,10 @@
-import { initializeApp } from 'firebase/app';
+import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
   setPersistence,
+  type Auth,
 } from 'firebase/auth';
 import {
   doc,
@@ -16,6 +17,24 @@ import firebaseConfig from '../firebase-applet-config.json';
 import { OperationType, type FirestoreErrorInfo } from './types';
 
 const app = initializeApp(firebaseConfig);
+
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+
+export function createSecondaryAuth(): { secondaryApp: FirebaseApp; secondaryAuth: Auth; cleanup: () => Promise<void> } {
+  const secondaryApp = initializeApp(firebaseConfig, `ucw-staff-creator-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  const secondaryAuth = getAuth(secondaryApp);
+  return {
+    secondaryApp,
+    secondaryAuth,
+    cleanup: async () => {
+      try {
+        await deleteApp(secondaryApp);
+      } catch {
+        // ignore cleanup error
+      }
+    },
+  };
+}
 
 function createFirestoreInstance(): Firestore {
   try {

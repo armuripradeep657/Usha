@@ -548,8 +548,6 @@ export type AppView =
   | 'invoices'
   | 'receipts'
   | 'products'
-  | 'showroom'
-  | 'inventory'
   | 'customers'
   | 'cashbook'
   | 'payments'

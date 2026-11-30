@@ -18,12 +18,20 @@
   html {
     scroll-behavior: smooth;
     font-family: var(--font-sans);
+    color-scheme: light;
+    background-color: #FAF8F5;
     color: #0A2240;
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    background-color: #020617;
+    color: #f1f5f9;
   }
 
   h1, h2, h3, h4, .font-display {

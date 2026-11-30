@@ -37,6 +37,24 @@ function loadFirebaseConfig(): { projectId: string; databaseId: string } {
 const { projectId: FIREBASE_PROJECT_ID, databaseId: FIRESTORE_DATABASE_ID } = loadFirebaseConfig();
 const PUBLIC_TOKEN_REGEX = /^[a-zA-Z0-9_-]{6,128}$/;
 
+// Cyber-Attack Shield Patterns
+const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const BLOCKED_PROBE_REGEX =
+  /^\/(?:\.env(?:\.[^/]*)?|\.git(?:\/|$)|\.aws(?:\/|$)|\.ssh(?:\/|$)|\.htaccess|\.htpasswd|wp-admin(?:\/|$)|wp-login\.php|xmlrpc\.php|phpinfo\.php|actuator(?:\/|$)|server-status(?:\/|$)|etc\/passwd|proc\/self|firestore\.rules|server\.ts)/i;
+const XSS_INJECTION_REGEX = /(?:<\s*script|javascript:|vbscript:|on(?:error|load|click|mouseover)\s*=)/i;
+
+function hasDangerousObjectKeys(obj: unknown, depth = 0): boolean {
+  if (depth > 8 || obj === null || typeof obj !== 'object') return false;
+  if (Array.isArray(obj)) {
+    return obj.some((item) => hasDangerousObjectKeys(item, depth + 1));
+  }
+  for (const key of Object.keys(obj as Record<string, unknown>)) {
+    if (DANGEROUS_PROTO_KEYS.has(key)) return true;
+    if (hasDangerousObjectKeys((obj as Record<string, unknown>)[key], depth + 1)) return true;
+  }
+  return false;
+}
+
 function decodeFirestoreValue(val: Record<string, unknown> | undefined): unknown {
   if (!val || typeof val !== 'object') return undefined;
   if ('stringValue' in val) return String(val.stringValue ?? '');
@@ -54,6 +72,7 @@ function decodeFirestoreValue(val: Record<string, unknown> | undefined): unknown
       (val.mapValue as { fields?: Record<string, Record<string, unknown>> })?.fields || {};
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(fields)) {
+      if (DANGEROUS_PROTO_KEYS.has(k)) continue;
       out[k] = decodeFirestoreValue(v);
     }
     return out;
@@ -67,6 +86,7 @@ function decodeFirestoreDocument(docJson: {
   const fields = docJson.fields || {};
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(fields)) {
+    if (DANGEROUS_PROTO_KEYS.has(key)) continue;
     result[key] = decodeFirestoreValue(value);
   }
   return result;
@@ -148,29 +168,126 @@ function isAllowedApiOrigin(originHeader: string, req: Request): boolean {
   return false;
 }
 
+function buildContentSecurityPolicy(): string {
+  const directives = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "form-action 'self'",
+    // Allow React/Vite runtime, Firebase Auth popup SDK, and Google APIs
+    "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' data: blob:",
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com",
+  ];
+  return directives.join('; ');
+}
+
+interface CachedPublicInvoice {
+  status: number;
+  body: Record<string, unknown>;
+  expiresAt: number;
+}
+
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
 
+  // Slowloris & connection-exhaustion protection tuned for 100+ concurrent users
+  httpServer.keepAliveTimeout = 15_000;
+  httpServer.headersTimeout = 20_000;
+  httpServer.requestTimeout = 30_000;
+  httpServer.maxRequestsPerSocket = 200;
+
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Security headers compatible with iframe preview & Google Sign-In popup
+  const cspHeader = buildContentSecurityPolicy();
+
+  // Strict Security Headers (compatible with iframe preview, PWA, and Firebase Auth)
   app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Content-Security-Policy', cspHeader);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Download-Options', 'noopen');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('X-XSS-Protection', '0');
     if (isProd) {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
     }
     next();
   });
 
-  app.use(express.json({ limit: '512kb' }));
+  // Cyber-Attack Shield Middleware: blocks traversal, null bytes, scanner probes, oversized URLs, & XSS probes
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const rawUrl = req.originalUrl || req.url || '/';
+    if (rawUrl.length > 2048) {
+      return res.status(414).json({ ok: false, error: 'Request URI too long.' });
+    }
 
-  // Strict same-origin / allowlisted CORS policy for API endpoints
+    let decodedUrl = rawUrl;
+    try {
+      decodedUrl = decodeURIComponent(rawUrl);
+    } catch {
+      return res.status(400).json({ ok: false, error: 'Malformed URL encoding.' });
+    }
+
+    // Block null bytes & directory traversal attempts
+    if (
+      rawUrl.includes('\0') ||
+      decodedUrl.includes('\0') ||
+      /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decodedUrl) ||
+      /%2e%2e/i.test(rawUrl) ||
+      rawUrl.includes('\\')
+    ) {
+      return res.status(400).json({ ok: false, error: 'Blocked invalid path sequence.' });
+    }
+
+    const pathname = decodedUrl.split('?')[0] || '/';
+    if (BLOCKED_PROBE_REGEX.test(pathname)) {
+      return res.status(403).json({ ok: false, error: 'Forbidden resource.' });
+    }
+
+    if (pathname.startsWith('/api') && XSS_INJECTION_REGEX.test(decodedUrl)) {
+      return res.status(400).json({ ok: false, error: 'Blocked unsafe request pattern.' });
+    }
+
+    if (
+      hasDangerousObjectKeys(req.query) ||
+      /(?:[?&]|\[)(?:__proto__|constructor|prototype)(?:=|\[|&|$)/i.test(decodedUrl)
+    ) {
+      return res.status(400).json({ ok: false, error: 'Blocked invalid query parameter.' });
+    }
+
+    return next();
+  });
+
+  app.use(express.json({ limit: '256kb' }));
+
+  // Malformed JSON & Prototype Pollution Guard on request body
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof SyntaxError) {
+      return res.status(400).json({ ok: false, error: 'Malformed JSON payload.' });
+    }
+    return next(err);
+  });
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.body && hasDangerousObjectKeys(req.body)) {
+      return res.status(400).json({ ok: false, error: 'Blocked unsafe payload key.' });
+    }
+    return next();
+  });
+
+  // Strict same-origin / allowlisted CORS policy + read-only HTTP method enforcement for API endpoints
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
     if (origin) {
@@ -179,25 +296,61 @@ async function startServer() {
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       res.setHeader('Access-Control-Max-Age', '600');
     }
     if (req.method === 'OPTIONS') {
       return res.status(204).end();
     }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.setHeader('Allow', 'GET, HEAD, OPTIONS');
+      return res.status(405).json({ ok: false, error: 'Method not allowed on this endpoint.' });
+    }
     return next();
   });
 
-  const apiLimiter = createRateLimiter(60_000, 60);
-  app.use('/api', apiLimiter);
+  // High-concurrency read rate limiter (600 req/min/IP supports 100+ simultaneous users on shared Wi-Fi while stopping floods)
+  const apiReadLimiter = createRateLimiter(60_000, 600);
+  app.use('/api', apiReadLimiter);
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
-      service: 'slp-cement-work-billing',
+      service: 'usha-cement-work-billing',
+      version: '1.0.0',
+      security: 'hardened',
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Explicit RFC 9116 security.txt & robots.txt routes (keeps dotfiles: 'deny' blocking /.env and /.git)
+  app.get('/.well-known/security.txt', (_req: Request, res: Response) => {
+    const prodPath = path.resolve(__dirname, 'dist', '.well-known', 'security.txt');
+    const pubPath = path.resolve(__dirname, 'public', '.well-known', 'security.txt');
+    const target = fs.existsSync(prodPath) ? prodPath : pubPath;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (fs.existsSync(target)) {
+      return res.sendFile(target);
+    }
+    return res
+      .status(200)
+      .send(
+        'Contact: mailto:thalluriusha06@gmail.com\nExpires: 2027-12-31T23:59:59.000Z\nPreferred-Languages: en, te\n',
+      );
+  });
+
+  app.get('/robots.txt', (_req: Request, res: Response) => {
+    const prodPath = path.resolve(__dirname, 'dist', 'robots.txt');
+    const pubPath = path.resolve(__dirname, 'public', 'robots.txt');
+    const target = fs.existsSync(prodPath) ? prodPath : pubPath;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (fs.existsSync(target)) {
+      return res.sendFile(target);
+    }
+    return res.status(200).send('User-agent: *\nAllow: /\nDisallow: /api/\n');
   });
 
   // Cached probe so private ais-dev containers only rewrite links to ais-pre once the Shared App is actually live
@@ -261,6 +414,103 @@ async function startServer() {
     return res.json({ isPublicReady: false, livePublicOrigin: '' });
   });
 
+  // 5-second micro-cache + in-flight request deduplication for high concurrency (100+ concurrent customer opens)
+  const invoiceCache = new Map<string, CachedPublicInvoice>();
+  const inflightInvoiceRequests = new Map<string, Promise<CachedPublicInvoice>>();
+
+  async function fetchPublicInvoice(rawToken: string): Promise<CachedPublicInvoice> {
+    const now = Date.now();
+    const cached = invoiceCache.get(rawToken);
+    if (cached && cached.expiresAt > now) {
+      return cached;
+    }
+
+    const inflight = inflightInvoiceRequests.get(rawToken);
+    if (inflight) {
+      return inflight;
+    }
+
+    const work = (async (): Promise<CachedPublicInvoice> => {
+      try {
+        const fsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          FIREBASE_PROJECT_ID,
+        )}/databases/${encodeURIComponent(
+          FIRESTORE_DATABASE_ID,
+        )}/documents/publicInvoices/${encodeURIComponent(rawToken)}`;
+
+        const resp = await fetch(fsUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        });
+
+        if (resp.status === 404) {
+          return {
+            status: 404,
+            body: {
+              ok: false,
+              notFound: true,
+              error: 'Invoice link not found or has expired.',
+            },
+            expiresAt: Date.now() + 3_000,
+          };
+        }
+
+        if (!resp.ok) {
+          return {
+            status: 502,
+            body: {
+              ok: false,
+              error: `Unable to load invoice right now (HTTP ${resp.status}).`,
+            },
+            expiresAt: 0,
+          };
+        }
+
+        const rawDoc = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
+        const invoice = decodeFirestoreDocument(rawDoc);
+
+        if (invoice.revoked === true) {
+          return {
+            status: 410,
+            body: {
+              ok: false,
+              revoked: true,
+              error: 'This invoice share link was revoked by the merchant.',
+            },
+            expiresAt: Date.now() + 5_000,
+          };
+        }
+
+        const entry: CachedPublicInvoice = {
+          status: 200,
+          body: { ok: true, invoice },
+          expiresAt: Date.now() + 5_000,
+        };
+        if (invoiceCache.size > 500) {
+          invoiceCache.clear();
+        }
+        invoiceCache.set(rawToken, entry);
+        return entry;
+      } catch (err) {
+        const msg =
+          !isProd && err instanceof Error
+            ? err.message
+            : 'Unable to reach invoice server right now. Please retry.';
+        return {
+          status: 502,
+          body: { ok: false, error: msg },
+          expiresAt: 0,
+        };
+      } finally {
+        inflightInvoiceRequests.delete(rawToken);
+      }
+    })();
+
+    inflightInvoiceRequests.set(rawToken, work);
+    return work;
+  }
+
   app.get('/api/public-invoice/:token', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const rawToken = typeof req.params.token === 'string' ? req.params.token.trim() : '';
@@ -268,53 +518,8 @@ async function startServer() {
       return res.status(400).json({ ok: false, error: 'Invalid invoice link token.' });
     }
 
-    try {
-      const fsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        FIREBASE_PROJECT_ID,
-      )}/databases/${encodeURIComponent(
-        FIRESTORE_DATABASE_ID,
-      )}/documents/publicInvoices/${encodeURIComponent(rawToken)}`;
-
-      const resp = await fetch(fsUrl, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(8000),
-      });
-
-      if (resp.status === 404) {
-        return res.status(404).json({
-          ok: false,
-          notFound: true,
-          error: 'Invoice link not found or has expired.',
-        });
-      }
-
-      if (!resp.ok) {
-        return res.status(502).json({
-          ok: false,
-          error: `Unable to load invoice right now (HTTP ${resp.status}).`,
-        });
-      }
-
-      const rawDoc = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
-      const invoice = decodeFirestoreDocument(rawDoc);
-
-      if (invoice.revoked === true) {
-        return res.status(410).json({
-          ok: false,
-          revoked: true,
-          error: 'This invoice share link was revoked by the merchant.',
-        });
-      }
-
-      return res.json({ ok: true, invoice });
-    } catch (err) {
-      const msg =
-        !isProd && err instanceof Error
-          ? err.message
-          : 'Unable to reach invoice server right now. Please retry.';
-      return res.status(502).json({ ok: false, error: msg });
-    }
+    const result = await fetchPublicInvoice(rawToken);
+    return res.status(result.status).json(result.body);
   });
 
   if (!isProd) {
@@ -393,6 +598,44 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
       });
     }
 
+    // Serve authentic Web App Manifest in dev preview as well (production uses dist/manifest.webmanifest)
+    app.get('/manifest.webmanifest', (_req: Request, res: Response) => {
+      const builtManifest = path.resolve(__dirname, 'dist', 'manifest.webmanifest');
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      if (fs.existsSync(builtManifest)) {
+        return res.sendFile(builtManifest);
+      }
+      return res.json({
+        id: '/',
+        name: 'Usha Cement Work',
+        short_name: 'Usha Cement',
+        description:
+          'Cloud-synchronized POS billing, digital invoicing, thermal receipts, UPI QR payments, and customer ledger for Usha Cement Work.',
+        lang: 'en-IN',
+        dir: 'ltr',
+        categories: ['business', 'finance', 'productivity'],
+        prefer_related_applications: false,
+        theme_color: '#0A2240',
+        background_color: '#090909',
+        display: 'standalone',
+        display_override: ['standalone', 'minimal-ui'],
+        orientation: 'portrait-primary',
+        start_url: '/',
+        scope: '/',
+        icons: [
+          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      });
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -405,7 +648,23 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        dotfiles: 'deny',
+        maxAge: '1d',
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Service-Worker-Allowed', '/');
+          } else if (filePath.endsWith('manifest.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          }
+        },
+      }),
+    );
     app.get('*', (_req: Request, res: Response) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
@@ -417,7 +676,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`SLP Cement Work server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Usha Cement Work hardened server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

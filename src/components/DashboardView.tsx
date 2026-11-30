@@ -70,9 +70,17 @@ export function DashboardView({
   onNavigate: (v: AppView) => void;
   onPrintBill: (bill: Bill) => void;
 }) {
-  const { bills, billItems, customers, products, loadingData, catalogLanguage, recordPayment } =
+  const { bills, billItems, customers, products, loadingData, catalogLanguage, theme, recordPayment } =
     useApp();
   const lang = catalogLanguage;
+  const isDark = theme === 'dark';
+  const chartTooltipStyle = {
+    borderRadius: '12px',
+    border: isDark ? '1px solid #334155' : '1px solid #cbd5e1',
+    backgroundColor: isDark ? '#0f172a' : '#ffffff',
+    color: isDark ? '#f8fafc' : '#0f172a',
+    fontSize: '12px',
+  };
 
   const metrics = useMemo(() => {
     const activeBills = bills.filter((b) => !b.isDeleted && b.billStatus === 'active');
@@ -318,11 +326,8 @@ export function DashboardView({
                 <YAxis tick={{ fontSize: 11 }} stroke="#64748b" />
                 <Tooltip
                   formatter={(v) => [formatCurrency(Number(v)), tr(lang, 'Sales', 'అమ్మకాలు')]}
-                  contentStyle={{
-                    borderRadius: '12px',
-                    border: '1px solid #cbd5e1',
-                    fontSize: '12px',
-                  }}
+                  contentStyle={chartTooltipStyle}
+                  labelStyle={{ color: isDark ? '#cbd5e1' : '#334155', fontWeight: 600 }}
                 />
                 <Area
                   type="monotone"
@@ -355,11 +360,8 @@ export function DashboardView({
                 <YAxis tick={{ fontSize: 11 }} stroke="#64748b" />
                 <Tooltip
                   formatter={(v) => [formatCurrency(Number(v)), tr(lang, 'Revenue', 'ఆదాయం')]}
-                  contentStyle={{
-                    borderRadius: '12px',
-                    border: '1px solid #cbd5e1',
-                    fontSize: '12px',
-                  }}
+                  contentStyle={chartTooltipStyle}
+                  labelStyle={{ color: isDark ? '#cbd5e1' : '#334155', fontWeight: 600 }}
                 />
                 <Bar dataKey="revenue" fill="#1D4ED8" radius={[8, 8, 0, 0]} />
               </BarChart>

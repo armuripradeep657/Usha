@@ -15,6 +15,8 @@ export const COMPANY_NAME = 'Usha Cement Work';
 export const COMPANY_TAGLINE = 'Precast Cement Products & Building Solutions';
 export const COMPANY_LOGO_URL = '/src/assets/images/usha_venkateswara_logo_1795879832234.jpg';
 export const APP_LOGO_URL = '/app-logo.png';
+export const BACKGROUND_VIDEO_URL = '/bg-emblem-video.mp4';
+export const WATERMARK_EMBLEM_URL = '/watermark-emblem.jpg';
 
 export const LEGACY_SEED_CATEGORY_IDS = [
   'cat_darwaja',

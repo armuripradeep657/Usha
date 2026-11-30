@@ -29,13 +29,25 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        )
+      );
     }
 
     function isBootAdmin() {
-      return isVerifiedUser() &&
-        request.auth.token.email is string &&
-        request.auth.token.email.lower() in ['thalluriusha06@gmail.com', 'armuripradeepkumar@gmail.com'];
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email is string &&
+          request.auth.token.email.lower() in ['thalluriusha06@gmail.com', 'armuripradeepkumar@gmail.com']
+        )
+      );
     }
 
     function isAdmin() {
@@ -791,22 +803,44 @@ service cloud.firestore {
       allow get: if isValidUsernameId(username) && existing().active == true;
       allow list: if false;
       allow create: if isValidUsernameId(username) &&
-        isAdmin() &&
         isValidUsernameIndex(incoming()) &&
+        incoming().username == username &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            incoming().uid == request.auth.uid &&
+            incoming().authEmail == request.auth.token.email &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            incoming().businessId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.businessId
+          )
+        );
       allow update: if isValidUsernameId(username) &&
-        isAdmin() &&
         isValidUsernameIndex(incoming()) &&
+        incoming().username == username &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time;
-      allow delete: if isValidUsernameId(username) && isAdmin();
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            existing().uid == request.auth.uid &&
+            incoming().uid == request.auth.uid &&
+            incoming().authEmail == request.auth.token.email
+          )
+        );
+      allow delete: if isValidUsernameId(username) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().uid == request.auth.uid)
+      );
     }
 
     match /users/{userId} {
       allow get: if isValidId(userId) && (
         isBootAdmin() ||
-        (isVerifiedUser() && request.auth.uid == userId) ||
+        (isSignedIn() && request.auth.uid == userId) ||
         (isVerifiedUser() && isDocAuthorized(existing()))
       );
       allow list: if isDocAuthorized(existing());
@@ -845,6 +879,7 @@ service cloud.firestore {
             incoming().ownerUid == existing().ownerUid &&
             incoming().authorizedUids == existing().authorizedUids &&
             incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'authEmail',
               'mpinHash', 'mpinSalt', 'mpinEnabled', 'mpinUpdatedAt',
               'passwordHash', 'passwordSalt', 'passwordEnabled', 'passwordUpdatedAt', 'updatedAt'
             ])
@@ -1160,7 +1195,7 @@ service cloud.firestore {
         isValidNotification(incoming()) &&
         isBusinessMember(existing().businessId) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
-      allow delete: if isValidId(notificationId) && isBusinessAdmin(existing().businessId);
+      allow delete: if isValidId(notificationId) && (isBusinessAdmin(existing().businessId) || (isBusinessMember(existing().businessId) && existing().isRead == true));
     }
 
     match /messageLogs/{logId} {

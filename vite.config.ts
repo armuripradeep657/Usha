@@ -14,7 +14,9 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'favicon.ico',
+          'robots.txt',
           'app-logo.png',
+          'watermark-emblem.jpg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -22,10 +24,14 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Usha Cement Work — Billing & Business Management',
+          name: 'Usha Cement Work',
           short_name: 'Usha Cement',
           description:
-            'Cloud-synchronized POS, digital billing, thermal receipts, inventory, and customer ledger for Usha Cement Work.',
+            'Cloud-synchronized POS billing, digital invoicing, thermal receipts, UPI QR payments, and customer ledger for Usha Cement Work.',
+          lang: 'en-IN',
+          dir: 'ltr',
+          categories: ['business', 'finance', 'productivity'],
+          prefer_related_applications: false,
           theme_color: '#0A2240',
           background_color: '#090909',
           display: 'standalone',
@@ -35,22 +41,38 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: 'pwa-192x192.png',
+              src: '/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-512x512.png',
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
+            },
+          ],
+          shortcuts: [
+            {
+              name: 'New Billing',
+              short_name: 'New Bill',
+              description: 'Create a new POS bill and print thermal receipt',
+              url: '/?view=pos',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Bill History',
+              short_name: 'History',
+              description: 'View invoices, receipts, and payment status',
+              url: '/?view=bills',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
           ],
         },
@@ -61,7 +83,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//, /^\/robots\.txt$/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,

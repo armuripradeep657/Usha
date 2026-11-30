@@ -1,5 +1,15 @@
-import { useState } from 'react';
-import { CheckCircle2, KeyRound, Lock, LogOut, ShieldCheck, UserCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  LogOut,
+  ShieldCheck,
+  User,
+  UserCheck,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatDateTime } from '../utils/format';
 import { tr, translateStatus } from '../utils/i18n';
@@ -11,6 +21,7 @@ export function ProfileView() {
     devices,
     currentDeviceId,
     catalogLanguage,
+    setOwnUsernameAndPassword,
     setUserMpin,
     disableUserMpin,
     lockWithMpin,
@@ -19,28 +30,86 @@ export function ProfileView() {
   } = useApp();
 
   const lang = catalogLanguage;
+  const [usernameInput, setUsernameInput] = useState(userAccount?.username || '');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
+  const [savingCreds, setSavingCreds] = useState(false);
+  const [credError, setCredError] = useState('');
+
   const [newMpin, setNewMpin] = useState('');
   const [reqName, setReqName] = useState(userAccount?.displayName || '');
   const [reqPhone, setReqPhone] = useState(userAccount?.phoneNumber || '');
   const [reqReason, setReqReason] = useState('');
 
+  useEffect(() => {
+    if (userAccount?.username) {
+      setUsernameInput(userAccount.username);
+    }
+  }, [userAccount?.username]);
+
   if (!userAccount) return null;
+
+  const handleSaveCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCredError('');
+    const cleanUname = usernameInput.trim().toLowerCase().replace(/^@+/, '');
+    if (!/^[a-z0-9._-]{3,40}$/.test(cleanUname)) {
+      setCredError(
+        tr(
+          lang,
+          'Username must be 3–40 characters (lowercase letters, numbers, dots, underscores, or hyphens).',
+          'యూజర్‌నేమ్ 3–40 అక్షరాలు (a-z, 0-9, ., _, -) కలిగి ఉండాలి.',
+        ),
+      );
+      return;
+    }
+    if (!userAccount.passwordEnabled && passwordInput.trim().length < 6) {
+      setCredError(
+        tr(lang, 'Please enter a password of at least 6 characters.', 'కనీసం 6 అక్షరాల పాస్‌వర్డ్ నమోదు చేయండి.'),
+      );
+      return;
+    }
+    if (passwordInput.trim().length > 0 && passwordInput !== confirmPwd) {
+      setCredError(tr(lang, 'Passwords do not match.', 'రెండు పాస్‌వర్డ్‌లు ఒకేలా లేవు.'));
+      return;
+    }
+
+    setSavingCreds(true);
+    try {
+      await setOwnUsernameAndPassword({
+        username: cleanUname,
+        password: passwordInput.trim() || undefined,
+      });
+      setPasswordInput('');
+      setConfirmPwd('');
+    } catch (err) {
+      setCredError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingCreds(false);
+    }
+  };
 
   return (
     <div className="space-y-5 max-w-4xl mx-auto">
       <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-6 shadow-xs flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-[#0A2240] text-white flex items-center justify-center font-bold text-xl font-display">
+          <div className="w-14 h-14 rounded-2xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 flex items-center justify-center font-bold text-xl font-display">
             {(userAccount.displayName || 'U').charAt(0).toUpperCase()}
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-lg font-bold text-[#0A2240] dark:text-white font-display">
                 {userAccount.displayName}
               </h3>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-cyan-500/15 text-[#0A2240] dark:text-cyan-300">
                 {translateStatus(userAccount.role, lang)}
               </span>
+              {userAccount.username && (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
+                  @{userAccount.username}
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-500">{userAccount.email}</p>
             {userAccount.phoneNumber && (
@@ -72,6 +141,115 @@ export function ProfileView() {
           </button>
         </div>
       </div>
+
+      {/* Username & Password Login Card */}
+      <form
+        onSubmit={handleSaveCredentials}
+        className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 shadow-xs space-y-4 text-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
+              <User className="w-4 h-4 text-[#1D4ED8] dark:text-cyan-400" />
+              {tr(lang, 'Username & Password Login', 'యూజర్‌నేమ్ & పాస్‌వర్డ్ లాగిన్')}
+            </h4>
+            <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+              {tr(
+                lang,
+                'Set or update your login username and password so you can sign in from any phone or computer without Google.',
+                'గూగుల్ అవసరం లేకుండా ఏ ఫోన్ లేదా కంప్యూటర్ నుండైనా లాగిన్ అవ్వడానికి మీ యూజర్‌నేమ్ & పాస్‌వర్డ్ ఇక్కడ సెట్ చేయండి.',
+              )}
+            </p>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+              userAccount.passwordEnabled && userAccount.username
+                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+            }`}
+          >
+            {userAccount.passwordEnabled && userAccount.username
+              ? tr(lang, `Active: @${userAccount.username}`, `యాక్టివ్: @${userAccount.username}`)
+              : tr(lang, 'Not Set Yet', 'ఇంకా సెట్ చేయలేదు')}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              {tr(lang, 'Username *', 'యూజర్‌నేమ్ *')}
+            </label>
+            <input
+              type="text"
+              required
+              autoCapitalize="none"
+              autoCorrect="off"
+              value={usernameInput}
+              onChange={(e) => setUsernameInput(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
+              placeholder={tr(lang, 'e.g. usha or pradeep', 'ఉదా. usha లేదా pradeep')}
+              className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              {userAccount.passwordEnabled
+                ? tr(lang, 'New Password (optional)', 'కొత్త పాస్‌వర్డ్ (ఐచ్ఛికం)')
+                : tr(lang, 'Password (min 6 chars) *', 'పాస్‌వర్డ్ (కనీసం 6 అక్షరాలు) *')}
+            </label>
+            <div className="relative">
+              <input
+                type={showPwd ? 'text' : 'password'}
+                required={!userAccount.passwordEnabled}
+                minLength={6}
+                autoComplete="new-password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder={tr(lang, 'Min 6 characters', 'కనీసం 6 అక్షరాలు')}
+                className="w-full pl-3 pr-9 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPwd((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer"
+              >
+                {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              {tr(lang, 'Confirm Password', 'పాస్‌వర్డ్ నిర్ధారించండి')}
+            </label>
+            <input
+              type={showPwd ? 'text' : 'password'}
+              required={passwordInput.trim().length > 0 || !userAccount.passwordEnabled}
+              autoComplete="new-password"
+              value={confirmPwd}
+              onChange={(e) => setConfirmPwd(e.target.value)}
+              placeholder={tr(lang, 'Re-enter password', 'మళ్ళీ నమోదు చేయండి')}
+              className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
+            />
+          </div>
+        </div>
+
+        {credError && (
+          <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{credError}</p>
+        )}
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={savingCreds}
+            className="px-5 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-bold disabled:opacity-50 cursor-pointer"
+          >
+            {savingCreds
+              ? tr(lang, 'Saving...', 'సేవ్ అవుతోంది...')
+              : tr(lang, 'Save Username & Password', 'యూజర్‌నేమ్ & పాస్‌వర్డ్ సేవ్ చేయి')}
+          </button>
+        </div>
+      </form>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* Role & Permissions */}

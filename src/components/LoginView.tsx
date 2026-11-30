@@ -1,19 +1,22 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowRight, KeyRound, Languages, Lock, LogOut, ShieldCheck } from 'lucide-react';
 import {
-  APP_LOGO_URL,
-  COMPANY_NAME,
-  COMPANY_TAGLINE,
-  OWNER_EMAILS,
-} from '../constants/catalogSeed';
+  ArrowRight,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Languages,
+  Lock,
+  LogOut,
+  Moon,
+  Sun,
+  User,
+  UserCheck,
+} from 'lucide-react';
+import { APP_LOGO_URL, COMPANY_NAME } from '../constants/catalogSeed';
 import { useApp } from '../context/AppContext';
-import {
-  COMPANY_TAGLINE_TE,
-  resolveCompanyName,
-  resolveOwnerName,
-  tr,
-} from '../utils/i18n';
+import { FIREBASE_PROJECT_ID } from '../firebase';
+import { resolveCompanyName, resolveOwnerName, tr } from '../utils/i18n';
 import { AnimatedLogoWatermark } from './AnimatedLogoWatermark';
 import { SafeImage } from './SafeImage';
 
@@ -24,21 +27,35 @@ export function LoginView() {
     isMpinLocked,
     accessDeniedReason,
     authError,
+    theme,
     catalogLanguage,
+    toggleTheme,
     toggleCatalogLanguage,
-    loginWithGoogle,
+    loginWithPassword,
+    linkGoogleAccountToPassword,
     logout,
     unlockWithMpin,
   } = useApp();
 
   const lang = catalogLanguage;
+  const [authMode, setAuthMode] = useState<'signin' | 'setup'>('signin');
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [localError, setLocalError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+
   const [pin, setPin] = useState('');
   const [pinError, setPinError] = useState('');
   const [unlocking, setUnlocking] = useState(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockUntilMs, setLockUntilMs] = useState(0);
   const [cooldownSec, setCooldownSec] = useState(0);
+
+  const [loginFails, setLoginFails] = useState(0);
+  const [loginLockUntilMs, setLoginLockUntilMs] = useState(0);
+  const [loginCooldownSec, setLoginCooldownSec] = useState(0);
 
   useEffect(() => {
     if (lockUntilMs <= Date.now()) {
@@ -54,12 +71,89 @@ export function LoginView() {
     return () => window.clearInterval(id);
   }, [lockUntilMs]);
 
-  const handleGoogleSignIn = async () => {
+  useEffect(() => {
+    if (loginLockUntilMs <= Date.now()) {
+      setLoginCooldownSec(0);
+      return;
+    }
+    const tick = () => {
+      setLoginCooldownSec(Math.max(0, Math.ceil((loginLockUntilMs - Date.now()) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [loginLockUntilMs]);
+
+  const handlePasswordSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (loginCooldownSec > 0) return;
+    setLocalError('');
+    if (!identifier.trim() || !password) {
+      setLocalError(
+        tr(
+          lang,
+          'Please enter both username and password.',
+          'దయచేసి యూజర్‌నేమ్ మరియు పాస్‌వర్డ్ నమోదు చేయండి.',
+        ),
+      );
+      return;
+    }
     setSigningIn(true);
     try {
-      await loginWithGoogle();
+      await loginWithPassword(identifier, password);
+      setLoginFails(0);
+      setLoginLockUntilMs(0);
     } catch {
-      // handled in toast
+      const nextFails = loginFails + 1;
+      if (nextFails >= 5) {
+        setLoginLockUntilMs(Date.now() + 30_000);
+        setLoginFails(0);
+        setLocalError(
+          tr(
+            lang,
+            'Too many failed sign-in attempts. Locked for 30 seconds for security.',
+            'ఎక్కువసార్లు తప్పు లాగిన్ ప్రయత్నాలు. భద్రత కోసం 30 సెకన్లు వేచి ఉండండి.',
+          ),
+        );
+      } else {
+        setLoginFails(nextFails);
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleFirstTimeSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError('');
+    const cleanUname = identifier.trim().toLowerCase().replace(/^@+/, '');
+    if (!/^[a-z0-9._-]{3,40}$/.test(cleanUname)) {
+      setLocalError(
+        tr(
+          lang,
+          'Choose a username with 3–40 lowercase letters, numbers, dots, underscores, or hyphens.',
+          '3–40 అక్షరాలు లేదా అంకెలతో యూజర్‌నేమ్ ఎంచుకోండి (a-z, 0-9, ., _, -).',
+        ),
+      );
+      return;
+    }
+    if (password.trim().length < 6) {
+      setLocalError(
+        tr(lang, 'Password must be at least 6 characters.', 'పాస్‌వర్డ్ కనీసం 6 అక్షరాలు ఉండాలి.'),
+      );
+      return;
+    }
+    if (password !== confirmPassword) {
+      setLocalError(
+        tr(lang, 'Passwords do not match.', 'రెండు పాస్‌వర్డ్‌లు ఒకేలా లేవు.'),
+      );
+      return;
+    }
+    setSigningIn(true);
+    try {
+      await linkGoogleAccountToPassword({ username: cleanUname, password });
+    } catch {
+      // handled via authError & toast
     } finally {
       setSigningIn(false);
     }
@@ -106,48 +200,62 @@ export function LoginView() {
 
   const companyDisplay = resolveCompanyName(COMPANY_NAME, lang);
   const ownerDisplay = resolveOwnerName(undefined, lang);
+  const displayedError = localError || accessDeniedReason || authError;
+  const needsProviderEnable = Boolean(
+    displayedError &&
+      (displayedError.includes('Email/Password') || displayedError.includes('Firebase Console')),
+  );
 
   if (firebaseUser && userAccount && isMpinLocked) {
     return (
-      <div className="min-h-screen bg-[#FAF8F5] dark:bg-slate-950 flex items-center justify-center p-4 relative overflow-hidden">
-        {/* Centered Animated Background Watermark Logo */}
+      <div className="min-h-[100dvh] bg-[#FAF8F5] dark:bg-slate-950 flex items-center justify-center p-4 relative overflow-hidden">
         <AnimatedLogoWatermark src={APP_LOGO_URL} />
 
         <motion.div
-          initial={{ opacity: 0, y: 16 }}
+          initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          className="max-w-md w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xs p-7 shadow-xl relative z-10"
+          className="max-w-sm w-full rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/92 dark:bg-slate-900/92 backdrop-blur-md p-6 shadow-xl relative z-20"
         >
-          <div className="flex items-center justify-between gap-3 mb-6">
-            <div className="flex items-center gap-3">
-              <SafeImage
-                src={APP_LOGO_URL}
-                alt={companyDisplay}
-                className="w-12 h-12 rounded-xl object-cover border border-[#D4AF37]/40 bg-[#090909]"
-              />
-              <div>
-                <h1 className="text-lg font-bold text-[#0A2240] dark:text-white font-display">
-                  {tr(lang, 'Session Locked', 'సెషన్ లాక్ చేయబడింది')}
-                </h1>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {userAccount.displayName} · {userAccount.email}
-                </p>
-              </div>
-            </div>
+          <div className="flex items-center justify-end gap-1.5 mb-3">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={tr(lang, 'Toggle Theme', 'థీమ్ మార్చు')}
+              className="p-1.5 rounded-lg border border-[#EAE2D7] dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
             <button
               type="button"
               onClick={() => void toggleCatalogLanguage()}
-              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg border border-[#EAE2D7] dark:border-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
             >
               <Languages className="w-3.5 h-3.5" />
               {lang === 'te' ? 'EN' : 'తెలుగు'}
             </button>
           </div>
 
+          <div className="flex flex-col items-center text-center mb-5">
+            <div className="p-1 rounded-2xl bg-gradient-to-br from-[#D4AF37] via-amber-200 to-[#D4AF37] shadow-md mb-3">
+              <SafeImage
+                src={APP_LOGO_URL}
+                alt={companyDisplay}
+                className="w-16 h-16 rounded-xl object-cover bg-[#090909]"
+              />
+            </div>
+            <h1 className="text-lg font-extrabold text-[#0A2240] dark:text-white font-display">
+              {companyDisplay}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {userAccount.displayName}
+              {userAccount.username ? ` · @${userAccount.username}` : ''}
+            </p>
+          </div>
+
           <form onSubmit={handleMpinSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                {tr(lang, 'Enter 4 or 6-Digit MPIN', '4 లేదా 6 అంకెల MPIN నమోదు చేయండి')}
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5 text-center">
+                {tr(lang, 'Enter MPIN', 'MPIN నమోదు చేయండి')}
               </label>
               <div className="relative">
                 <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -162,29 +270,29 @@ export function LoginView() {
                   className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono-num tracking-[0.4em] text-center text-lg focus:outline-none focus:ring-2 focus:ring-cyan-500"
                 />
               </div>
-              {pinError && <p className="text-xs text-rose-600 dark:text-rose-400 mt-1.5">{pinError}</p>}
+              {pinError && <p className="text-xs text-rose-600 dark:text-rose-400 mt-1.5 text-center">{pinError}</p>}
             </div>
 
             <button
               type="submit"
               disabled={unlocking || pin.length < 4 || cooldownSec > 0}
-              className="w-full py-3 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-semibold text-sm hover:bg-[#1D4ED8] dark:hover:bg-cyan-400 disabled:opacity-50 transition-colors cursor-pointer"
+              className="w-full py-3 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-bold text-sm hover:bg-[#1D4ED8] dark:hover:bg-cyan-400 disabled:opacity-50 transition-colors cursor-pointer"
             >
               {cooldownSec > 0
                 ? tr(lang, `Locked for ${cooldownSec}s`, `${cooldownSec} సెకన్లు వేచి ఉండండి`)
                 : unlocking
                 ? tr(lang, 'Verifying...', 'తనిఖీ చేస్తోంది...')
-                : tr(lang, 'Unlock Workspace', 'వర్క్‌స్పేస్ తెరవండి')}
+                : tr(lang, 'Unlock', 'అన్‌లాక్ చేయండి')}
             </button>
           </form>
 
           <button
             type="button"
             onClick={() => void logout()}
-            className="w-full mt-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
+            className="w-full mt-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            {tr(lang, 'Sign Out & Switch Account', 'సైన్ అవుట్ & ఖాతా మార్చండి')}
+            {tr(lang, 'Sign Out', 'సైన్ అవుట్')}
           </button>
         </motion.div>
       </div>
@@ -192,179 +300,253 @@ export function LoginView() {
   }
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] dark:bg-slate-950 flex flex-col lg:flex-row relative overflow-hidden">
-      {/* Centered Animated Background Watermark Logo */}
+    <div className="min-h-[100dvh] bg-[#FAF8F5] dark:bg-slate-950 flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
       <AnimatedLogoWatermark src={APP_LOGO_URL} />
 
-      {/* Left Brand Showcase */}
-      <div className="lg:w-1/2 bg-gradient-to-br from-[#0A2240] via-[#0F2F57] to-[#1D4ED8] text-white p-8 sm:p-12 flex flex-col justify-between relative overflow-hidden">
-        <div className="absolute -right-24 -top-24 w-72 h-72 rounded-full bg-cyan-400/10 blur-3xl pointer-events-none" />
-        <div className="absolute -left-20 -bottom-20 w-72 h-72 rounded-full bg-[#D4AF37]/15 blur-3xl pointer-events-none" />
-
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45 }}
-          className="relative z-10"
+      {/* Clean Top-Right Theme & Language Controls */}
+      <div className="fixed top-3.5 right-3.5 z-30 flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={tr(lang, 'Toggle Theme', 'థీమ్ మార్చు')}
+          className="p-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm text-[#0A2240] dark:text-cyan-300 shadow-xs hover:bg-[#EFE9DF] dark:hover:bg-slate-800 cursor-pointer"
         >
-          <div className="flex items-start justify-between gap-4 mb-8">
-            <div className="inline-flex items-center gap-4">
-              <div className="p-1 rounded-2xl bg-gradient-to-br from-[#D4AF37] to-amber-200 shadow-lg">
-                <SafeImage
-                  src={APP_LOGO_URL}
-                  alt={companyDisplay}
-                  className="w-16 h-16 rounded-xl object-cover bg-[#090909]"
+          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => void toggleCatalogLanguage()}
+          className="px-3 py-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm text-[#0A2240] dark:text-white text-xs font-bold flex items-center gap-1.5 shadow-xs hover:bg-[#EFE9DF] dark:hover:bg-slate-800 cursor-pointer"
+        >
+          <Languages className="w-3.5 h-3.5" />
+          {lang === 'te' ? 'EN' : 'తెలుగు'}
+        </button>
+      </div>
+
+      {/* Centered Single-Screen Login Card — App Logo & Name Prominently Visible */}
+      <motion.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.25 }}
+        className="w-full max-w-[400px] rounded-3xl border border-[#EAE2D7] dark:border-slate-800 bg-white/92 dark:bg-slate-900/92 backdrop-blur-md p-6 sm:p-7 shadow-xl relative z-20"
+      >
+        {/* Prominent App Logo + App Name */}
+        <div className="flex flex-col items-center text-center mb-5">
+          <div className="p-1.5 rounded-2xl bg-gradient-to-br from-[#D4AF37] via-amber-200 to-[#D4AF37] shadow-md mb-3">
+            <SafeImage
+              src={APP_LOGO_URL}
+              alt={companyDisplay}
+              className="w-20 h-20 rounded-xl object-cover bg-[#090909]"
+            />
+          </div>
+          <h1 className="text-2xl font-extrabold text-[#0A2240] dark:text-white font-display tracking-tight">
+            {companyDisplay}
+          </h1>
+          <p className="text-xs text-amber-700 dark:text-[#D4AF37] font-semibold mt-0.5">
+            {tr(lang, 'Prop:', 'ప్రొప్రైటర్:')} {ownerDisplay}
+          </p>
+        </div>
+
+        {/* Mode Tabs: Sign In vs First-Time Setup */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#FAF8F5] dark:bg-slate-800 border border-[#EAE2D7] dark:border-slate-700 text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode('signin');
+              setLocalError('');
+            }}
+            className={`py-2 px-3 rounded-lg transition-all cursor-pointer ${
+              authMode === 'signin'
+                ? 'bg-[#0A2240] text-white dark:bg-cyan-500 dark:text-slate-950 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {tr(lang, 'Sign In', 'లాగిన్')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode('setup');
+              setLocalError('');
+            }}
+            className={`py-2 px-3 rounded-lg transition-all cursor-pointer ${
+              authMode === 'setup'
+                ? 'bg-[#0A2240] text-white dark:bg-cyan-500 dark:text-slate-950 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {tr(lang, 'First-Time Setup', 'మొదటిసారి సెటప్')}
+          </button>
+        </div>
+
+        {displayedError && (
+          <div className="mt-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300 space-y-1.5">
+            <p className="leading-relaxed font-medium">{displayedError}</p>
+            {needsProviderEnable && (
+              <a
+                href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-bold underline text-[#0A2240] dark:text-cyan-300"
+              >
+                {tr(lang, 'Open Firebase Authentication Providers →', 'Firebase Authentication తెరవండి →')}
+              </a>
+            )}
+            {firebaseUser && (
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="inline-flex items-center gap-1.5 font-semibold underline cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                {tr(lang, 'Sign out', 'సైన్ అవుట్')} ({firebaseUser.email})
+              </button>
+            )}
+          </div>
+        )}
+
+        {authMode === 'signin' ? (
+          <form onSubmit={handlePasswordSignIn} className="mt-4 space-y-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {tr(lang, 'Username', 'యూజర్‌నేమ్')}
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  required
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder={tr(lang, 'Enter username', 'యూజర్‌నేమ్ నమోదు చేయండి')}
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
                 />
-              </div>
-              <div>
-                <h1 className="text-2xl sm:text-3xl font-extrabold font-display tracking-tight">
-                  {companyDisplay}
-                </h1>
-                <p className="text-xs sm:text-sm text-[#D4AF37] font-medium">
-                  {lang === 'te' ? COMPANY_TAGLINE_TE : COMPANY_TAGLINE}
-                </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => void toggleCatalogLanguage()}
-              className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <Languages className="w-3.5 h-3.5" />
-              {lang === 'te' ? 'EN' : 'తెలుగు'}
-            </button>
-          </div>
-
-          <h2 className="text-3xl sm:text-4xl font-extrabold font-display leading-tight max-w-lg">
-            {tr(
-              lang,
-              'Cloud-Synchronized Billing, Inventory & Yard Operations.',
-              'క్లౌడ్-సింక్ బిల్లింగ్, స్టాక్ & వ్యాపార నిర్వహణ.',
-            )}
-          </h2>
-          <p className="mt-4 text-sm sm:text-base text-slate-200 max-w-md leading-relaxed">
-            {tr(
-              lang,
-              "Built for Sri Hari's Usha Cement Work — instant POS billing, 58mm/80mm thermal receipts, UPI QR payments, and real-time multi-device cloud sync.",
-              'శ్రీ హరి గారి ఉషా సిమెంట్ వర్క్స్ కోసం ప్రత్యేకంగా రూపొందించబడింది — తక్షణ బిల్లింగ్, 58మిమీ/80మిమీ థర్మల్ రసీదులు, యూపీఐ QR చెల్లింపులు మరియు రియల్-టైమ్ క్లౌడ్ సింక్.',
-            )}
-          </p>
-        </motion.div>
-
-        <div className="relative z-10 mt-10 grid grid-cols-2 gap-3 max-w-md text-xs text-slate-200">
-          <div className="rounded-xl bg-white/10 backdrop-blur-sm border border-white/15 p-3.5">
-            <p className="font-semibold text-white">
-              {tr(lang, 'Real-Time Cloud Sync', 'రియల్-టైమ్ క్లౌడ్ సింక్')}
-            </p>
-            <p className="mt-1 text-slate-300">
-              {tr(lang, 'Mobile, tablet & office PC always in sync.', 'మొబైల్, ట్యాబ్లెట్ & కంప్యూటర్ ఎప్పుడూ సింక్‌లో ఉంటాయి.')}
-            </p>
-          </div>
-          <div className="rounded-xl bg-white/10 backdrop-blur-sm border border-white/15 p-3.5">
-            <p className="font-semibold text-white">
-              {tr(lang, 'Thermal & WhatsApp', 'థర్మల్ ప్రింట్ & వాట్సాప్')}
-            </p>
-            <p className="mt-1 text-slate-300">
-              {tr(lang, '58mm/80mm ESC/POS & instant invoice links.', '58మిమీ/80మిమీ ప్రింటింగ్ & తక్షణ పేమెంట్ లింకులు.')}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Right Sign-In Panel */}
-      <div className="lg:w-1/2 flex items-center justify-center p-6 sm:p-12 relative z-10">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.98 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.35 }}
-          className="max-w-md w-full rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs p-7 sm:p-9 shadow-xl"
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#1D4ED8] dark:text-cyan-400 mb-2">
-            <ShieldCheck className="w-4 h-4" />
-            <span>{tr(lang, 'Authorized Workspace Access', 'అధీకృత యాక్సెస్')}</span>
-          </div>
-          <h3 className="text-2xl font-bold text-[#0A2240] dark:text-white font-display">
-            {tr(lang, 'Sign in to UCW Billing', `${companyDisplay} బిల్లింగ్‌లోకి సైన్ ఇన్ చేయండి`)}
-          </h3>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1.5">
-            {tr(lang, 'Proprietor:', 'ప్రొప్రైటర్:')}{' '}
-            <span className="font-semibold text-slate-800 dark:text-slate-200">{ownerDisplay}</span>
-            <br />
-            {tr(lang, 'Owners:', 'యజమానులు:')}{' '}
-            <span className="font-mono text-xs">{OWNER_EMAILS.join(' · ')}</span>
-          </p>
-
-          {(accessDeniedReason || authError) && (
-            <div className="mt-5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 p-4 text-xs text-rose-700 dark:text-rose-300 space-y-2">
-              <div className="flex items-center gap-2 font-semibold">
-                <Lock className="w-4 h-4 shrink-0" />
-                <span>
-                  {accessDeniedReason
-                    ? tr(lang, 'Access Restricted', 'యాక్సెస్ పరిమితం')
-                    : tr(lang, 'Google Sign-In Issue', 'గూగుల్ సైన్-ఇన్ సమస్య')}
-                </span>
-              </div>
-              <p>{accessDeniedReason || authError}</p>
-              {firebaseUser && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {tr(lang, 'Password', 'పాస్‌వర్డ్')}
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={tr(lang, 'Enter password', 'పాస్‌వర్డ్ నమోదు చేయండి')}
+                  className="w-full pl-10 pr-11 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                />
                 <button
                   type="button"
-                  onClick={() => void logout()}
-                  className="inline-flex items-center gap-1.5 font-semibold underline cursor-pointer"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={tr(lang, 'Toggle password visibility', 'పాస్‌వర్డ్ చూపు/దాచు')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                 >
-                  <LogOut className="w-3.5 h-3.5" />
-                  {tr(lang, 'Sign out', 'సైన్ అవుట్')} ({firebaseUser.email})
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
-              )}
+              </div>
             </div>
-          )}
 
-          <div className="mt-7 space-y-4">
             <button
-              type="button"
-              disabled={signingIn}
-              onClick={() => void handleGoogleSignIn()}
-              className="w-full py-3.5 px-4 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-semibold text-sm hover:bg-[#1D4ED8] dark:hover:bg-cyan-400 transition-all shadow-md flex items-center justify-center gap-3 disabled:opacity-60 cursor-pointer"
+              type="submit"
+              disabled={signingIn || loginCooldownSec > 0}
+              className="w-full py-3 px-4 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-bold text-sm hover:bg-[#1D4ED8] dark:hover:bg-cyan-400 transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
             >
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M21.35 11.1h-9.17v2.98h5.27c-.23 1.24-.92 2.29-1.96 3l3.17 2.46c1.85-1.71 2.69-4.23 2.69-7.19 0-.42-.04-.84-.11-1.25z"
+              <span>
+                {loginCooldownSec > 0
+                  ? tr(lang, `Locked for ${loginCooldownSec}s`, `${loginCooldownSec} సెకన్లు వేచి ఉండండి`)
+                  : signingIn
+                  ? tr(lang, 'Signing in...', 'సైన్ ఇన్ అవుతోంది...')
+                  : tr(lang, 'Sign In', 'సైన్ ఇన్ చేయండి')}
+              </span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleFirstTimeSetup} className="mt-4 space-y-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {tr(lang, 'Username *', 'యూజర్‌నేమ్ *')}
+              </label>
+              <div className="relative">
+                <UserCheck className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  required
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
+                  placeholder={tr(lang, 'e.g. usha or pradeep', 'ఉదా. usha లేదా pradeep')}
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:ring-2 focus:ring-cyan-500"
                 />
-                <path
-                  fill="currentColor"
-                  opacity="0.85"
-                  d="M12.18 22c2.65 0 4.88-.88 6.51-2.38l-3.17-2.46c-.88.59-2.01.94-3.34.94-2.57 0-4.75-1.74-5.53-4.08H3.38v2.56C5.01 19.81 8.33 22 12.18 22z"
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {tr(lang, 'Create Password *', 'పాస్‌వర్డ్ సృష్టించండి *')}
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={tr(lang, 'Min 6 characters', 'కనీసం 6 అక్షరాలు')}
+                  className="w-full pl-10 pr-11 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
                 />
-                <path
-                  fill="currentColor"
-                  opacity="0.7"
-                  d="M6.65 14.02c-.2-.59-.31-1.22-.31-1.87s.11-1.28.31-1.87V7.72H3.38A9.82 9.82 0 0 0 2.34 12.15c0 1.6.38 3.11 1.04 4.43l3.27-2.56z"
-                />
-                <path
-                  fill="currentColor"
-                  opacity="0.9"
-                  d="M12.18 6.2c1.44 0 2.74.5 3.76 1.48l2.82-2.82C17.05 3.27 14.83 2.3 12.18 2.3 8.33 2.3 5.01 4.49 3.38 7.72l3.27 2.56c.78-2.34 2.96-4.08 5.53-4.08z"
-                />
-              </svg>
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={tr(lang, 'Toggle password visibility', 'పాస్‌వర్డ్ చూపు/దాచు')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {tr(lang, 'Confirm Password *', 'పాస్‌వర్డ్ నిర్ధారించండి *')}
+              </label>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder={tr(lang, 'Re-enter password', 'పాస్‌వర్డ్ మళ్ళీ నమోదు చేయండి')}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={signingIn}
+              className="w-full py-3 px-4 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-bold text-sm hover:bg-[#1D4ED8] dark:hover:bg-cyan-400 transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+            >
               <span>
                 {signingIn
-                  ? tr(lang, 'Connecting with Google...', 'గూగుల్‌తో కనెక్ట్ అవుతోంది...')
-                  : tr(lang, 'Continue with Google', 'గూగుల్‌తో కొనసాగండి')}
+                  ? tr(lang, 'Activating...', 'యాక్టివేట్ అవుతోంది...')
+                  : tr(lang, 'Activate Account', 'ఖాతా యాక్టివేట్ చేయి')}
               </span>
-              <ArrowRight className="w-4 h-4 ml-auto" />
+              <ArrowRight className="w-4 h-4" />
             </button>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed text-center">
-              {tr(
-                lang,
-                'Protected by verified Google identity, role-based permissions, and device session auditing.',
-                'ధృవీకరించబడిన గూగుల్ ఖాతా మరియు సురక్షిత పరికర తనిఖీ ద్వారా రక్షించబడింది.',
-              )}
-            </p>
-          </div>
-        </motion.div>
-      </div>
+          </form>
+        )}
+      </motion.div>
     </div>
   );
 }

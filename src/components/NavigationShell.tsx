@@ -3,8 +3,6 @@ import { motion } from 'motion/react';
 import {
   BarChart3,
   Bell,
-  Box,
-  Boxes,
   ChevronLeft,
   ChevronRight,
   CreditCard,
@@ -37,6 +35,7 @@ import {
   translateStatus,
 } from '../utils/i18n';
 import { AnimatedLogoWatermark } from './AnimatedLogoWatermark';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SafeImage } from './SafeImage';
 
 interface NavigationShellProps {
@@ -90,8 +89,6 @@ export function NavigationShell({
     { id: 'invoices', label: 'Invoices', labelTe: 'ఇన్‌వాయిస్‌లు', icon: FileText, visible: true },
     { id: 'receipts', label: 'Thermal Receipts', labelTe: 'థర్మల్ రసీదులు', icon: Printer, visible: true },
     { id: 'products', label: 'Products', labelTe: 'వస్తువులు', icon: Package, visible: true },
-    { id: 'showroom', label: '3D Showroom', labelTe: '3D షోరూమ్', icon: Box, visible: true },
-    { id: 'inventory', label: 'Inventory', labelTe: 'స్టాక్ వివరాలు', icon: Boxes, visible: true },
     { id: 'customers', label: 'Customers', labelTe: 'కస్టమర్లు', icon: Users, visible: true },
     { id: 'cashbook', label: 'Income & Expenses', labelTe: 'ఆదాయం & ఖర్చులు', icon: Wallet, visible: true },
     { id: 'payments', label: 'Payments', labelTe: 'చెల్లింపులు', icon: CreditCard, visible: true },
@@ -133,7 +130,7 @@ export function NavigationShell({
   const ownerName = resolveOwnerName(business?.proprietor, lang);
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] dark:bg-slate-950 flex text-slate-900 dark:text-slate-100 relative">
+    <div className="min-h-screen bg-[#FAF8F5] dark:bg-slate-950 flex text-slate-900 dark:text-slate-100 relative overflow-x-clip">
       {/* Persistent Animated Centered Logo Watermark Visible Across Entire App */}
       <AnimatedLogoWatermark src={bizLogo} />
 
@@ -148,7 +145,7 @@ export function NavigationShell({
             <SafeImage
               src={bizLogo}
               alt={bizName}
-              className="w-10 h-10 rounded-xl object-cover shrink-0 border border-[#D4AF37]/50 bg-white"
+              className="w-10 h-10 rounded-xl object-cover shrink-0 border border-[#D4AF37]/60 bg-[#090909]"
             />
             {!collapsed && (
               <div className="min-w-0">
@@ -225,6 +222,7 @@ export function NavigationShell({
               </p>
             </div>
           )}
+          <PWAInstallButton variant="compact" collapsed={collapsed} />
           <button
             type="button"
             onClick={() => void logout()}
@@ -254,7 +252,7 @@ export function NavigationShell({
                 <SafeImage
                   src={bizLogo}
                   alt={bizName}
-                  className="w-9 h-9 rounded-lg object-cover border border-[#D4AF37]/50 bg-white shrink-0"
+                  className="w-9 h-9 rounded-lg object-cover border border-[#D4AF37]/60 bg-[#090909] shrink-0"
                 />
                 <div className="min-w-0">
                   <p className="font-bold text-sm font-display text-[#0A2240] dark:text-white truncate">
@@ -305,27 +303,30 @@ export function NavigationShell({
                 })}
             </nav>
 
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="mt-2 flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 border-t border-[#EAE2D7] dark:border-slate-800"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>{tr(lang, 'Sign Out', 'లాగ్ అవుట్')}</span>
-            </button>
+            <div className="mt-2 pt-2 border-t border-[#EAE2D7] dark:border-slate-800 space-y-1.5">
+              <PWAInstallButton variant="compact" />
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="w-full flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>{tr(lang, 'Sign Out', 'లాగ్ అవుట్')}</span>
+              </button>
+            </div>
           </motion.div>
         </div>
       )}
 
       {/* Main Content Column */}
-      <div className="flex-1 min-w-0 flex flex-col relative z-10">
-        {/* Top App Bar — Clean App Name Only */}
-        <header className="sticky top-0 z-20 h-14 px-3 sm:px-6 bg-[#FAF8F5]/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#EAE2D7] dark:border-slate-800 flex items-center gap-3 no-print">
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top App Bar — Company Name & Notification Bell (z-20 crisp above watermark) */}
+        <header className="sticky top-0 z-20 min-h-[56px] pt-safe py-2 px-3 sm:px-6 bg-[#FAF8F5]/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#EAE2D7] dark:border-slate-800 flex items-center justify-between gap-3 no-print">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 shadow-2xs shrink-0"
+              className="lg:hidden p-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 shadow-2xs shrink-0 cursor-pointer"
               aria-label={tr(lang, 'Open menu', 'మెనూ తెరవండి')}
             >
               <Menu className="w-4 h-4" />
@@ -333,22 +334,37 @@ export function NavigationShell({
             <SafeImage
               src={bizLogo}
               alt={bizName}
-              className="w-9 h-9 rounded-xl object-cover border border-[#EAE2D7] dark:border-slate-700 bg-white shadow-2xs shrink-0 lg:hidden"
+              className="w-9 h-9 rounded-xl object-cover border border-[#D4AF37]/60 bg-[#090909] shadow-2xs shrink-0"
             />
-            <h1 className="font-display font-bold text-sm sm:text-base text-[#0A2240] dark:text-white truncate">
+            <h1 className="font-display font-extrabold text-base sm:text-lg text-[#0A2240] dark:text-white truncate">
               {bizName}
             </h1>
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenNotifications}
+            aria-label={tr(lang, 'Notifications', 'నోటిఫికేషన్లు')}
+            title={tr(lang, 'Notifications', 'నోటిఫికేషన్లు')}
+            className="relative p-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0A2240] dark:text-cyan-300 hover:bg-[#EFE9DF] dark:hover:bg-slate-700 transition-colors shadow-2xs shrink-0 cursor-pointer"
+          >
+            <Bell className="w-4 h-4" />
+            {badgeCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center shadow-xs">
+                {badgeCount > 99 ? '99+' : badgeCount}
+              </span>
+            )}
+          </button>
         </header>
 
         {/* Page Body */}
-        <main className="flex-1 p-3.5 sm:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto">
+        <main className="relative z-10 flex-1 p-3.5 sm:p-6 pb-28 lg:pb-10 max-w-[1440px] w-full mx-auto">
           {children}
 
           {/* Copyright Footer */}
           <footer className="mt-10 pt-5 pb-4 border-t border-[#EAE2D7] dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1.5 no-print">
             <p>
-              &copy; {new Date().getFullYear()} {bizName}.{' '}
+              &copy; {new Date().getFullYear()} {bizName} &middot; v1.0.0.{' '}
               {tr(lang, 'All Rights Reserved.', 'సర్వ హక్కులు ప్రత్యేకించబడినవి.')}
             </p>
             <div className="flex items-center justify-center gap-3">
@@ -372,8 +388,8 @@ export function NavigationShell({
         </main>
       </div>
 
-      {/* 5-Item Mobile Bottom Navigation (Labour removed cleanly) */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#FAF8F5]/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-[#EAE2D7] dark:border-slate-800 grid grid-cols-5 h-16 no-print">
+      {/* 5-Item Mobile Bottom Navigation */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#FAF8F5]/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-[#EAE2D7] dark:border-slate-800 grid grid-cols-5 min-h-[64px] pb-safe no-print">
         {[
           { id: 'pos' as AppView, label: 'Bill', labelTe: 'బిల్', icon: FilePlus },
           { id: 'products' as AppView, label: 'Products', labelTe: 'వస్తువులు', icon: Package },
@@ -409,7 +425,7 @@ export function NavigationShell({
       {/* Privacy Policy / License Modal */}
       {legalModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-lg w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-3 text-xs">
+          <div className="max-w-lg w-full max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-3 text-xs">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display">
                 {legalModal === 'privacy'

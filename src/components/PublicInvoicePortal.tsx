@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { db } from '../firebase';
-import { APP_LOGO_URL } from '../constants/catalogSeed';
+import { APP_LOGO_URL, WATERMARK_EMBLEM_URL } from '../constants/catalogSeed';
 import type { Bill, BillItem, Business, PublicInvoice, UpiSetting } from '../types';
 import { formatCurrency, formatDateTime } from '../utils/format';
 import {
@@ -697,9 +697,9 @@ export function PublicInvoicePortal({ token }: { token: string }) {
               className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-0"
             >
               <img
-                src={logoSrc}
+                src={WATERMARK_EMBLEM_URL}
                 alt=""
-                className="w-56 h-56 sm:w-64 sm:h-64 rounded-full object-cover opacity-[0.06]"
+                className="w-[84%] max-w-[460px] h-auto object-contain mix-blend-multiply dark:mix-blend-screen dark:invert opacity-[0.13] dark:opacity-[0.11]"
               />
             </div>
             <div className="relative z-10 space-y-6">

@@ -1,24 +1,53 @@
-import { SafeImage } from './SafeImage';
+import { useEffect, useRef, useState } from 'react';
+import { BACKGROUND_VIDEO_URL, WATERMARK_EMBLEM_URL } from '../constants/catalogSeed';
 
-export function AnimatedLogoWatermark({ src }: { src: string }) {
+export function AnimatedLogoWatermark({ src }: { src?: string }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoFailed, setVideoFailed] = useState(false);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.muted = true;
+    const playAttempt = vid.play();
+    if (playAttempt && typeof playAttempt.catch === 'function') {
+      playAttempt.catch(() => {
+        // Autoplay may be deferred on low-power mode; poster image remains visible
+      });
+    }
+  }, []);
+
+  const fallbackImg = WATERMARK_EMBLEM_URL || src || '/app-logo.png';
+
   return (
     <div
       aria-hidden="true"
       className="fixed inset-0 pointer-events-none select-none flex items-center justify-center z-[15] overflow-hidden no-print"
     >
-      <div className="relative flex items-center justify-center w-[310px] h-[310px] sm:w-[430px] sm:h-[430px]">
-        {/* Soft breathing golden-cyan aura */}
-        <div className="absolute inset-6 rounded-full bg-radial from-[#D4AF37]/20 via-cyan-500/10 to-transparent blur-2xl ucw-watermark-halo" />
+      {/* Subtle warm golden ambient glow in dark mode to make colors pop */}
+      <div className="hidden dark:block absolute w-[78vw] max-w-[620px] aspect-video rounded-full bg-[radial-gradient(ellipse_at_center,rgba(245,158,11,0.16)_0%,rgba(220,38,38,0.08)_48%,transparent_75%)] blur-2xl" />
 
-        {/* Subtle slowly rotating sacred emblem ring */}
-        <div className="absolute inset-2 rounded-full border border-dashed border-[#D4AF37]/30 dark:border-[#D4AF37]/25 ucw-watermark-ring" />
-
-        {/* Gently floating & breathing company logo */}
-        <SafeImage
-          src={src}
-          alt=""
-          className="w-[270px] h-[270px] sm:w-[380px] sm:h-[380px] object-contain rounded-full mix-blend-multiply dark:mix-blend-screen ucw-watermark-logo"
-        />
+      <div className="relative flex items-center justify-center w-[96vw] max-w-[760px] aspect-video [mask-image:radial-gradient(ellipse_at_center,black_66%,transparent_100%)]">
+        {!videoFailed ? (
+          <video
+            ref={videoRef}
+            src={BACKGROUND_VIDEO_URL}
+            poster={fallbackImg}
+            autoPlay
+            loop
+            muted
+            playsInline
+            preload="auto"
+            onError={() => setVideoFailed(true)}
+            className="w-full h-full object-contain mix-blend-multiply opacity-[0.26] saturate-[1.2] contrast-[1.06] dark:mix-blend-screen dark:invert dark:hue-rotate-180 dark:saturate-[1.85] dark:brightness-[1.12] dark:contrast-[1.1] dark:opacity-[0.42]"
+          />
+        ) : (
+          <img
+            src={fallbackImg}
+            alt=""
+            className="w-full h-full object-contain mix-blend-multiply opacity-[0.24] saturate-[1.2] contrast-[1.06] dark:mix-blend-screen dark:invert dark:hue-rotate-180 dark:saturate-[1.85] dark:brightness-[1.12] dark:contrast-[1.1] dark:opacity-[0.38]"
+          />
+        )}
       </div>
     </div>
   );

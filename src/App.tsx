@@ -17,7 +17,6 @@ import { ProfileView } from './components/ProfileView';
 import { PublicInvoicePortal } from './components/PublicInvoicePortal';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
-import { Showroom3DView } from './components/Showroom3DView';
 import { SplashScreen } from './components/SplashScreen';
 import { ThermalReceiptModal } from './components/ThermalReceiptModal';
 import { ToastStack } from './components/ToastStack';
@@ -26,10 +25,25 @@ import { AppProvider, useApp } from './context/AppContext';
 import type { AppView, Bill, BillItem } from './types';
 import { probeVerifiedPublicOrigin } from './utils/publicUrl';
 
+const SHORTCUT_VIEWS: ReadonlySet<AppView> = new Set(['pos', 'bills', 'products', 'dashboard']);
+
+function getInitialShortcutView(): AppView {
+  if (typeof window === 'undefined') return 'pos';
+  try {
+    const raw = new URLSearchParams(window.location.search).get('view') as AppView | null;
+    if (raw && SHORTCUT_VIEWS.has(raw)) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 'pos';
+}
+
 function MainShell() {
   const { authReady, firebaseUser, userAccount, isMpinLocked, billItems } = useApp();
   const [showSplash, setShowSplash] = useState(true);
-  const [activeView, setActiveView] = useState<AppView>('pos');
+  const [activeView, setActiveView] = useState<AppView>(getInitialShortcutView);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [receiptBill, setReceiptBill] = useState<Bill | null>(null);
   const [receiptJustCreated, setReceiptJustCreated] = useState(false);
@@ -70,15 +84,6 @@ function MainShell() {
     setEditingApprovalId(approvalId);
     setActiveView('pos');
   };
-
-  if (activeView === 'showroom') {
-    return (
-      <>
-        <Showroom3DView onBack={() => setActiveView('products')} />
-        <ToastStack />
-      </>
-    );
-  }
 
   return (
     <>
@@ -160,18 +165,7 @@ function MainShell() {
           />
         )}
         {activeView === 'profile' && <ProfileView />}
-        {activeView === 'products' && (
-          <ProductsView
-            initialTab="catalog"
-            onOpenShowroom={() => setActiveView('showroom')}
-          />
-        )}
-        {activeView === 'inventory' && (
-          <ProductsView
-            initialTab="history"
-            onOpenShowroom={() => setActiveView('showroom')}
-          />
-        )}
+        {activeView === 'products' && <ProductsView initialTab="catalog" />}
         {activeView === 'customers' && (
           <CustomersView
             onOpenBill={(bill) => {

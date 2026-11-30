@@ -289,7 +289,7 @@ export function ReportsView() {
                   lang,
                 )
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A2240] text-white text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
             >
               <FileDown className="w-3.5 h-3.5" />
               {tr(lang, 'PDF', 'PDF డౌన్‌లోడ్')}
@@ -300,7 +300,7 @@ export function ReportsView() {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              {tr(lang, 'Excel (.xlsx)', 'ఎక్సెల్ (.xlsx)')}
+              {tr(lang, 'Excel (.xls)', 'ఎక్సెల్ (.xls)')}
             </button>
             <button
               type="button"

@@ -1,7 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { COMPANY_LOGO_URL } from '../constants/catalogSeed';
+import { COMPANY_LOGO_URL, WATERMARK_EMBLEM_URL } from '../constants/catalogSeed';
 import type { Bill, BillItem, Business, BusinessSettings, Product, UpiSetting } from '../types';
 import { drawCode128OnCanvas, generateCode128DataUrl } from './barcode';
 import { formatDateTime } from './format';
@@ -115,9 +115,10 @@ async function renderTeluguA4Invoice(
     await document.fonts.ready;
   }
 
-  const [qrInfo, logoImg] = await Promise.all([
+  const [qrInfo, logoImg, wmImg] = await Promise.all([
     buildBillQrDataUrl(bill, business, upiSettings),
     loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+    loadImage(WATERMARK_EMBLEM_URL),
   ]);
   const qrImg = qrInfo.dataUrl ? await loadImage(qrInfo.dataUrl) : null;
 
@@ -164,12 +165,15 @@ async function renderTeluguA4Invoice(
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, totalH);
 
-  // Centered Company Logo Watermark in background
-  if (logoImg) {
+  // Centered Golden Emblem Watermark in background
+  const a4WmImg = wmImg || logoImg;
+  if (a4WmImg) {
     ctx.save();
-    ctx.globalAlpha = 0.08;
-    const wmSize = 520;
-    ctx.drawImage(logoImg, (W - wmSize) / 2, (totalH - wmSize) / 2 + 40, wmSize, wmSize);
+    ctx.globalAlpha = 0.14;
+    ctx.globalCompositeOperation = 'multiply';
+    const wmW = 760;
+    const wmH = Math.round(wmW * ((a4WmImg.naturalHeight || a4WmImg.height || 9) / (a4WmImg.naturalWidth || a4WmImg.width || 16)));
+    ctx.drawImage(a4WmImg, (W - wmW) / 2, (totalH - wmH) / 2 + 50, wmW, wmH);
     ctx.restore();
   }
 
@@ -414,9 +418,10 @@ async function renderTeluguThermalPdf(
     await document.fonts.ready;
   }
 
-  const [qrInfo, logoImg] = await Promise.all([
+  const [qrInfo, logoImg, wmImg] = await Promise.all([
     buildBillQrDataUrl(bill, business, upiSettings),
     loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+    loadImage(WATERMARK_EMBLEM_URL),
   ]);
   const qrImg = qrInfo.dataUrl ? await loadImage(qrInfo.dataUrl) : null;
 
@@ -465,11 +470,14 @@ async function renderTeluguThermalPdf(
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, H);
 
-  if (logoImg) {
+  const thermalWmImg = wmImg || logoImg;
+  if (thermalWmImg) {
     ctx.save();
-    ctx.globalAlpha = 0.08;
-    const wmSize = Math.round(W * 0.58);
-    ctx.drawImage(logoImg, (W - wmSize) / 2, (H - wmSize) / 2, wmSize, wmSize);
+    ctx.globalAlpha = 0.15;
+    ctx.globalCompositeOperation = 'multiply';
+    const wmW = Math.round(W * 0.86);
+    const wmH = Math.round(wmW * ((thermalWmImg.naturalHeight || thermalWmImg.height || 9) / (thermalWmImg.naturalWidth || thermalWmImg.width || 16)));
+    ctx.drawImage(thermalWmImg, (W - wmW) / 2, (H - wmH) / 2, wmW, wmH);
     ctx.restore();
   }
 
@@ -699,25 +707,37 @@ export function generateInvoicePdf(
   }
 
   void (async () => {
-    const [qrInfo, logoImg] = await Promise.all([
+    const [qrInfo, wmImg] = await Promise.all([
       buildBillQrDataUrl(bill, business, upiSettings),
-      loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+      loadImage(WATERMARK_EMBLEM_URL),
     ]);
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const bizName = business?.name || 'Usha Cement Work';
     const bizProp = business?.proprietor ? `Prop: ${business.proprietor}` : 'Prop: Sri Hari';
 
-    // Centered background company logo watermark
-    if (logoImg) {
+    // Centered background golden emblem watermark
+    if (wmImg) {
       try {
+        const aspect = (wmImg.naturalHeight || wmImg.height || 9) / (wmImg.naturalWidth || wmImg.width || 16);
         const wmCanvas = document.createElement('canvas');
-        wmCanvas.width = 400;
-        wmCanvas.height = 400;
+        wmCanvas.width = 640;
+        wmCanvas.height = Math.round(640 * aspect);
         const wmCtx = wmCanvas.getContext('2d');
         if (wmCtx) {
-          wmCtx.globalAlpha = 0.09;
-          wmCtx.drawImage(logoImg, 0, 0, 400, 400);
-          doc.addImage(wmCanvas.toDataURL('image/png'), 'PNG', 55, 102, 100, 100);
+          wmCtx.fillStyle = '#FFFFFF';
+          wmCtx.fillRect(0, 0, wmCanvas.width, wmCanvas.height);
+          wmCtx.globalAlpha = 0.14;
+          wmCtx.drawImage(wmImg, 0, 0, wmCanvas.width, wmCanvas.height);
+          const wmMmW = 148;
+          const wmMmH = Number((wmMmW * aspect).toFixed(2));
+          doc.addImage(
+            wmCanvas.toDataURL('image/jpeg', 0.9),
+            'JPEG',
+            (210 - wmMmW) / 2,
+            (297 - wmMmH) / 2 + 6,
+            wmMmW,
+            wmMmH,
+          );
         }
       } catch {
         // ignore watermark canvas failure
@@ -903,9 +923,9 @@ export function generateThermalReceiptPdf(
   }
 
   void (async () => {
-    const [qrInfo, logoImg] = await Promise.all([
+    const [qrInfo, wmImg] = await Promise.all([
       buildBillQrDataUrl(bill, business, upiSettings),
-      loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+      loadImage(WATERMARK_EMBLEM_URL),
     ]);
     const paidFull = isBillPaidFull(bill);
     const widthMm = settings?.paperWidth === '58mm' ? 58 : 80;
@@ -917,23 +937,27 @@ export function generateThermalReceiptPdf(
       format: [widthMm, heightMm],
     });
 
-    if (logoImg) {
+    if (wmImg) {
       try {
+        const aspect = (wmImg.naturalHeight || wmImg.height || 9) / (wmImg.naturalWidth || wmImg.width || 16);
         const wmCanvas = document.createElement('canvas');
-        wmCanvas.width = 300;
-        wmCanvas.height = 300;
+        wmCanvas.width = 480;
+        wmCanvas.height = Math.round(480 * aspect);
         const wmCtx = wmCanvas.getContext('2d');
         if (wmCtx) {
-          wmCtx.globalAlpha = 0.08;
-          wmCtx.drawImage(logoImg, 0, 0, 300, 300);
-          const wmMm = widthMm === 58 ? 34 : 46;
+          wmCtx.fillStyle = '#FFFFFF';
+          wmCtx.fillRect(0, 0, wmCanvas.width, wmCanvas.height);
+          wmCtx.globalAlpha = 0.14;
+          wmCtx.drawImage(wmImg, 0, 0, wmCanvas.width, wmCanvas.height);
+          const wmMmW = widthMm === 58 ? 48 : 66;
+          const wmMmH = Number((wmMmW * aspect).toFixed(2));
           doc.addImage(
-            wmCanvas.toDataURL('image/png'),
-            'PNG',
-            (widthMm - wmMm) / 2,
-            (heightMm - wmMm) / 2,
-            wmMm,
-            wmMm,
+            wmCanvas.toDataURL('image/jpeg', 0.9),
+            'JPEG',
+            (widthMm - wmMmW) / 2,
+            (heightMm - wmMmH) / 2,
+            wmMmW,
+            wmMmH,
           );
         }
       } catch {
@@ -1107,12 +1131,13 @@ export async function generateBillShareImage(
   const receiptUrl = buildCustomerInvoiceUrl(bill.publicToken, lang);
   const isPaidFull = isBillPaidFull(bill);
 
-  const [qrInfo, linkQrUrl, logoImg] = await Promise.all([
+  const [qrInfo, linkQrUrl, logoImg, wmImg] = await Promise.all([
     isPaidFull
       ? Promise.resolve({ dataUrl: '', isUpiDue: false, upiId: undefined as string | undefined })
       : buildBillQrDataUrl(bill, business, upiSettings),
     isPaidFull ? Promise.resolve('') : QRCode.toDataURL(receiptUrl, { width: 180, margin: 1 }).catch(() => ''),
     loadImage(business?.logoUrl || COMPANY_LOGO_URL),
+    loadImage(WATERMARK_EMBLEM_URL),
   ]);
 
   const [dueQrImg, linkQrImg] = await Promise.all([
@@ -1175,12 +1200,15 @@ export async function generateBillShareImage(
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, W, totalH);
 
-  // Centered Company Logo Watermark in background
-  if (logoImg) {
+  // Centered Golden Emblem Watermark in background
+  const shareWmImg = wmImg || logoImg;
+  if (shareWmImg) {
     ctx.save();
-    ctx.globalAlpha = 0.08;
-    const wmSize = 460;
-    ctx.drawImage(logoImg, (W - wmSize) / 2, (totalH - wmSize) / 2 + 40, wmSize, wmSize);
+    ctx.globalAlpha = 0.14;
+    ctx.globalCompositeOperation = 'multiply';
+    const wmW = 700;
+    const wmH = Math.round(wmW * ((shareWmImg.naturalHeight || shareWmImg.height || 9) / (shareWmImg.naturalWidth || shareWmImg.width || 16)));
+    ctx.drawImage(shareWmImg, (W - wmW) / 2, (totalH - wmH) / 2 + 50, wmW, wmH);
     ctx.restore();
   }
 

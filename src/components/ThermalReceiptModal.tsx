@@ -25,7 +25,7 @@ import {
   Usb,
   X,
 } from 'lucide-react';
-import { COMPANY_LOGO_URL } from '../constants/catalogSeed';
+import { COMPANY_LOGO_URL, WATERMARK_EMBLEM_URL } from '../constants/catalogSeed';
 import { useApp } from '../context/AppContext';
 import type { Bill, BillItem } from '../types';
 import { formatCurrency, formatDateTime } from '../utils/format';
@@ -1125,9 +1125,9 @@ export function ThermalReceiptModal({
                   className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-0"
                 >
                   <img
-                    src={business?.logoUrl || COMPANY_LOGO_URL}
+                    src={WATERMARK_EMBLEM_URL}
                     alt=""
-                    className="w-56 h-56 sm:w-64 sm:h-64 rounded-full object-cover opacity-[0.06]"
+                    className="w-[82%] max-w-[440px] h-auto object-contain mix-blend-multiply opacity-[0.14]"
                   />
                 </div>
                 <div className="relative z-10 space-y-4">
@@ -1382,11 +1382,9 @@ export function ThermalReceiptModal({
                   className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-0"
                 >
                   <img
-                    src={business?.logoUrl || COMPANY_LOGO_URL}
+                    src={WATERMARK_EMBLEM_URL}
                     alt=""
-                    className={`${
-                      paperWidth === '58mm' ? 'w-36 h-36' : 'w-44 h-44'
-                    } rounded-full object-cover opacity-[0.07]`}
+                    className="w-[92%] h-auto object-contain mix-blend-multiply opacity-[0.16]"
                   />
                 </div>
                 <div className="relative z-10">

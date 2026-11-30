@@ -8,9 +8,12 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Globe,
   KeyRound,
   Monitor,
+  Moon,
   Package,
   Printer,
   QrCode,
@@ -18,7 +21,7 @@ import {
   RotateCcw,
   Save,
   Shield,
-  Smartphone,
+  Sun,
   Trash2,
   Upload,
   UserPlus,
@@ -26,7 +29,6 @@ import {
 } from 'lucide-react';
 import { COMPANY_LOGO_URL, COMPANY_NAME, OWNER_NAME } from '../constants/catalogSeed';
 import { useApp } from '../context/AppContext';
-import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { UserRole } from '../types';
 import { compressImageFile, formatCurrency, formatDateTime, toDate } from '../utils/format';
 import {
@@ -41,6 +43,13 @@ import {
   translateStatus,
 } from '../utils/i18n';
 import { buildUpiPaymentLinks, buildUpiQrUri } from '../utils/upi';
+import {
+  decryptDataE2EE,
+  encryptDataE2EE,
+  isE2EEEnvelope,
+  stripDangerousKeys,
+} from '../utils/e2ee';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SafeImage } from './SafeImage';
 
 export type SettingsTab = 'business' | 'upi' | 'staff' | 'devices';
@@ -80,14 +89,14 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
     categories,
     theme,
     catalogLanguage,
-    toggleTheme,
+    setTheme,
     setCatalogLanguage,
     updateBusinessProfile,
     updateBusinessSettings,
     updateUpiSettings,
     setUserMpin,
     disableUserMpin,
-    createStaffInvite,
+    createStaffWithPassword,
     revokeInvite,
     updateStaffAccount,
     revokeDeviceSession,
@@ -99,10 +108,12 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
   } = useApp();
 
   const lang = catalogLanguage;
-  const { canInstall, isInstalled, installApp } = usePWAInstall();
   const verifyFileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [showAuditLogs, setShowAuditLogs] = useState(false);
+  const [e2eePassphrase, setE2eePassphrase] = useState('');
+  const [showE2eePass, setShowE2eePass] = useState(false);
+  const [encryptingBackup, setEncryptingBackup] = useState(false);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -167,8 +178,16 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
   // MPIN
   const [newMpin, setNewMpin] = useState('');
 
-  // Invite form
-  const [invEmail, setInvEmail] = useState('');
+  // Staff account creation form (Username & Password)
+  const [staffUsername, setStaffUsername] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [showStaffPassword, setShowStaffPassword] = useState(false);
+  const [creatingStaff, setCreatingStaff] = useState(false);
+  const [lastCreatedStaff, setLastCreatedStaff] = useState<{
+    name: string;
+    username: string;
+    password: string;
+  } | null>(null);
   const [invName, setInvName] = useState('');
   const [invRole, setInvRole] = useState<UserRole>('cashier');
   const [invPhone, setInvPhone] = useState('');
@@ -271,18 +290,20 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
     }
   };
 
+  const buildBackupPayload = () => ({
+    exportedAt: new Date().toISOString(),
+    business,
+    businessSettings,
+    upiSettings,
+    categories,
+    products,
+    customers,
+    bills,
+    billItems,
+  });
+
   const handleDownloadBackup = () => {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      business,
-      businessSettings,
-      upiSettings,
-      categories,
-      products,
-      customers,
-      bills,
-      billItems,
-    };
+    const payload = buildBackupPayload();
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -296,18 +317,89 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
     });
   };
 
+  const handleDownloadEncryptedBackup = async () => {
+    const pass = e2eePassphrase.trim();
+    if (pass.length < 6) {
+      pushToast({
+        type: 'error',
+        title: tr(
+          lang,
+          'Enter a secret passphrase (min 6 characters) to encrypt',
+          'ఎన్‌క్రిప్ట్ చేయడానికి కనీసం 6 అక్షరాల రహస్య పాస్‌ఫ్రేజ్ నమోదు చేయండి',
+        ),
+      });
+      return;
+    }
+    setEncryptingBackup(true);
+    try {
+      const payload = buildBackupPayload();
+      const envelope = await encryptDataE2EE(JSON.stringify(payload), pass);
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], {
+        type: 'application/octet-stream',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `usha-cement-work-e2ee-${new Date().toISOString().slice(0, 10)}.ucw.enc`;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast({
+        type: 'success',
+        title: tr(
+          lang,
+          'AES-256-GCM Encrypted Backup Downloaded',
+          'AES-256-GCM ఎన్‌క్రిప్టెడ్ బ్యాకప్ డౌన్‌లోడ్ అయింది',
+        ),
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: tr(lang, 'Encryption failed', 'ఎన్‌క్రిప్షన్ విఫలమైంది'),
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setEncryptingBackup(false);
+    }
+  };
+
   const handleVerifyBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as {
+      const rawParsed = stripDangerousKeys(JSON.parse(text) as Record<string, unknown>);
+      let parsed: {
         exportedAt?: string;
         business?: { name?: string };
         products?: unknown[];
         customers?: unknown[];
         bills?: unknown[];
       };
+
+      if (isE2EEEnvelope(rawParsed)) {
+        if (!e2eePassphrase.trim()) {
+          setBackupVerifyResult({
+            valid: false,
+            productsCount: 0,
+            customersCount: 0,
+            billsCount: 0,
+          });
+          pushToast({
+            type: 'error',
+            title: tr(
+              lang,
+              'Enter your encryption passphrase above to verify this .ucw.enc file',
+              'ఈ .ucw.enc ఫైల్‌ను తనిఖీ చేయడానికి పైన మీ పాస్‌ఫ్రేజ్ నమోదు చేయండి',
+            ),
+          });
+          return;
+        }
+        const decryptedText = await decryptDataE2EE(rawParsed, e2eePassphrase);
+        parsed = stripDangerousKeys(JSON.parse(decryptedText) as typeof parsed);
+      } else {
+        parsed = rawParsed as typeof parsed;
+      }
+
       const valid =
         typeof parsed === 'object' &&
         parsed !== null &&
@@ -327,7 +419,7 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
           ? tr(lang, 'Backup file verified intact', 'బ్యాకప్ ఫైల్ సరైనదిగా నిర్ధారించబడింది')
           : tr(lang, 'Invalid backup format', 'బ్యాకప్ ఫైల్ ఫార్మాట్ తప్పుగా ఉంది'),
       });
-    } catch {
+    } catch (err) {
       setBackupVerifyResult({
         valid: false,
         productsCount: 0,
@@ -336,7 +428,8 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
       });
       pushToast({
         type: 'error',
-        title: tr(lang, 'Could not parse JSON backup file', 'బ్యాకప్ ఫైల్‌ను చదవలేకపోయాము'),
+        title: tr(lang, 'Backup verification failed', 'బ్యాకప్ తనిఖీ విఫలమైంది'),
+        message: err instanceof Error ? err.message : undefined,
       });
     } finally {
       e.target.value = '';
@@ -447,61 +540,8 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
       {/* Business Settings */}
       {activeTab === 'business' && (
         <div className="space-y-5 max-w-3xl">
-          {/* Standalone App Status Card */}
-          <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 shadow-xs flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3.5">
-              <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                  isInstalled
-                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
-                    : 'bg-blue-100 text-[#1D4ED8] dark:bg-cyan-950/60 dark:text-cyan-400'
-                }`}
-              >
-                {isInstalled ? (
-                  <CheckCircle2 className="w-5 h-5" />
-                ) : (
-                  <Smartphone className="w-5 h-5" />
-                )}
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display">
-                  {isInstalled
-                    ? tr(
-                        lang,
-                        'UCW Billing Standalone App Active',
-                        'ఉషా సిమెంట్ వర్క్స్ యాప్ సిద్ధంగా ఉంది',
-                      )
-                    : tr(
-                        lang,
-                        'Install UCW Billing Standalone App',
-                        'ఉషా సిమెంట్ వర్క్స్ యాప్‌ను ఇన్‌స్టాల్ చేయండి',
-                      )}
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                  {isInstalled
-                    ? tr(
-                        lang,
-                        'Running as a separate standalone app on this device without browser bars.',
-                        'ఈ డివైజ్‌లో పూర్తి-స్క్రీన్ యాప్‌గా నడుస్తోంది.',
-                      )
-                    : tr(
-                        lang,
-                        'Install on Android, iPhone, Windows, or Mac for instant full-screen billing.',
-                        'ఆండ్రాయిడ్, ఐఫోన్, విండోస్ లేదా మ్యాక్‌లో పూర్తి-స్క్రీన్ బిల్లింగ్ కోసం ఇన్‌స్టాల్ చేయండి.',
-                      )}
-                </p>
-              </div>
-            </div>
-            {canInstall && !isInstalled && (
-              <button
-                type="button"
-                onClick={() => void installApp()}
-                className="px-3.5 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-semibold shrink-0 cursor-pointer"
-              >
-                {tr(lang, 'Install App', 'యాప్ ఇన్‌స్టాల్')}
-              </button>
-            )}
-          </div>
+          {/* Standalone Android / iOS / Desktop App Install Prompt */}
+          <PWAInstallButton variant="card" />
 
           {/* Catalog & App Language Card */}
           <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 shadow-xs space-y-3.5">
@@ -554,6 +594,67 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
               >
                 {lang === 'te' && <CheckCircle2 className="w-3.5 h-3.5" />}
                 <span>తెలుగు (Telugu)</span>
+              </button>
+            </div>
+          </div>
+
+          {/* App Theme (Light & Dark Mode) Card */}
+          <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 shadow-xs space-y-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
+                  {theme === 'dark' ? (
+                    <Moon className="w-4 h-4 text-cyan-400" />
+                  ) : (
+                    <Sun className="w-4 h-4 text-amber-600" />
+                  )}
+                  {tr(lang, 'App Theme (Light & Dark Mode)', 'యాప్ థీమ్ (లైట్ & డార్క్ మోడ్)')}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {tr(
+                    lang,
+                    'Choose Light Mode for bright daytime billing or Dark Mode for comfortable night use.',
+                    'పగటిపూట బిల్లింగ్ కోసం లైట్ మోడ్ లేదా రాత్రిపూట కంటి సౌకర్యం కోసం డార్క్ మోడ్ ఎంచుకోండి.',
+                  )}
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-[#FAF8F5] dark:bg-slate-800 border border-[#EAE2D7] dark:border-slate-700 text-[11px] font-bold text-[#0A2240] dark:text-cyan-300 shrink-0">
+                {theme === 'dark' ? tr(lang, 'Dark', 'డార్క్') : tr(lang, 'Light', 'లైట్')}
+              </span>
+            </div>
+
+            <div
+              role="group"
+              aria-label={tr(lang, 'Select App Theme', 'యాప్ థీమ్ ఎంచుకోండి')}
+              className="grid grid-cols-2 gap-2 p-1.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800/80"
+            >
+              <button
+                type="button"
+                aria-pressed={theme === 'light'}
+                onClick={() => setTheme('light')}
+                className={`py-2.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  theme === 'light'
+                    ? 'bg-[#0A2240] text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5" />
+                <span>{tr(lang, 'Light Mode', 'లైట్ మోడ్')}</span>
+                {theme === 'light' && <CheckCircle2 className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                aria-pressed={theme === 'dark'}
+                onClick={() => setTheme('dark')}
+                className={`py-2.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  theme === 'dark'
+                    ? 'bg-cyan-500 text-slate-950 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" />
+                <span>{tr(lang, 'Dark Mode', 'డార్క్ మోడ్')}</span>
+                {theme === 'dark' && <CheckCircle2 className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>
@@ -884,19 +985,72 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
               />
             </div>
 
-            {/* Cloud Data Backup & Verification */}
-            <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 shadow-xs space-y-3 text-xs">
-              <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display">
-                {tr(lang, 'Cloud Data Backup & Verification', 'క్లౌడ్ డేటా బ్యాకప్ & తనిఖీ')}
-              </h3>
-              <div className="flex flex-col sm:flex-row gap-2.5">
+            {/* Cloud Data Backup & End-to-End Encryption (AES-256-GCM) */}
+            <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 shadow-xs space-y-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-emerald-600 dark:text-cyan-400" />
+                  {tr(
+                    lang,
+                    'End-to-End Encrypted Backup (AES-256-GCM)',
+                    'ఎండ్-టు-ఎండ్ ఎన్‌క్రిప్టెడ్ బ్యాకప్ (AES-256-GCM)',
+                  )}
+                </h3>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
+                  AES-256-GCM · E2EE
+                </span>
+              </div>
+              <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+                {tr(
+                  lang,
+                  'Encrypt your full business backup directly on your device before saving. Without your secret passphrase, the file cannot be read or tampered with.',
+                  'మీ వ్యాపార బ్యాకప్‌ను సేవ్ చేసే ముందు మీ డివైజ్‌లోనే AES-256-GCM తో ఎన్‌క్రిప్ట్ చేయండి. మీ రహస్య పాస్‌ఫ్రేజ్ లేకుండా ఎవరూ దీనిని చదవలేరు.',
+                )}
+              </p>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <input
+                    type={showE2eePass ? 'text' : 'password'}
+                    value={e2eePassphrase}
+                    onChange={(e) => setE2eePassphrase(e.target.value)}
+                    placeholder={tr(
+                      lang,
+                      'Secret Encryption Passphrase (min 6 chars)',
+                      'రహస్య ఎన్‌క్రిప్షన్ పాస్‌ఫ్రేజ్ (కనీసం 6 అక్షరాలు)',
+                    )}
+                    className="w-full pl-3 pr-9 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowE2eePass((v) => !v)}
+                    aria-label={tr(lang, 'Show or hide passphrase', 'పాస్‌ఫ్రేజ్ చూపు/దాచు')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    {showE2eePass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={encryptingBackup || e2eePassphrase.trim().length < 6}
+                  onClick={() => void handleDownloadEncryptedBackup()}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Shield className="w-4 h-4" />
+                  {encryptingBackup
+                    ? tr(lang, 'Encrypting...', 'ఎన్‌క్రిప్ట్ చేస్తోంది...')
+                    : tr(lang, 'Export E2EE (.ucw.enc)', 'ఎన్‌క్రిప్టెడ్ బ్యాకప్ (.ucw.enc)')}
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={handleDownloadBackup}
                   className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-semibold hover:border-cyan-500 cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
-                  {tr(lang, 'Export Full JSON Cloud Backup', 'పూర్తి క్లౌడ్ బ్యాకప్ డౌన్‌లోడ్')}
+                  {tr(lang, 'Export Plain JSON Backup', 'సాధారణ JSON బ్యాకప్')}
                 </button>
                 <button
                   type="button"
@@ -904,12 +1058,12 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                   className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-semibold hover:border-cyan-500 cursor-pointer"
                 >
                   <Upload className="w-4 h-4" />
-                  {tr(lang, 'Verify Backup File', 'బ్యాకప్ ఫైల్ తనిఖీ చేయండి')}
+                  {tr(lang, 'Verify Encrypted / JSON Backup', 'బ్యాకప్ ఫైల్ తనిఖీ చేయండి')}
                 </button>
                 <input
                   ref={verifyFileInputRef}
                   type="file"
-                  accept="application/json,.json"
+                  accept="application/json,.json,.enc"
                   onChange={handleVerifyBackupFile}
                   className="hidden"
                 />
@@ -938,8 +1092,8 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                     <p>
                       {tr(
                         lang,
-                        'Backup verification failed: invalid or corrupted JSON file.',
-                        'బ్యాకప్ తనిఖీ విఫలమైంది: ఫైల్ సరైనది కాదు.',
+                        'Backup verification failed: wrong passphrase, tampered file, or invalid format.',
+                        'బ్యాకప్ తనిఖీ విఫలమైంది: తప్పు పాస్‌ఫ్రేజ్ లేదా ఫైల్ మార్చబడింది.',
                       )}
                     </p>
                   )}
@@ -960,22 +1114,13 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
             )}
           </form>
 
-          {/* Compact Security (MPIN) & Theme Card */}
+          {/* Compact Security (MPIN) Card */}
           <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 shadow-xs space-y-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
                 <Shield className="w-4 h-4 text-amber-700 dark:text-cyan-400" />
-                {tr(lang, 'Security (MPIN) & Theme', 'భద్రత (MPIN) & థీమ్')}
+                {tr(lang, 'App Lock Security (MPIN)', 'యాప్ లాక్ భద్రత (MPIN)')}
               </h3>
-              <button
-                type="button"
-                onClick={toggleTheme}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
-              >
-                {theme === 'dark'
-                  ? tr(lang, 'Theme: Midnight Black', 'థీమ్: డార్క్ మోడ్')
-                  : tr(lang, 'Theme: Light Sandstone', 'థీమ్: లైట్ మోడ్')}
-              </button>
             </div>
             <div className="flex flex-wrap gap-2">
               <input
@@ -1470,49 +1615,93 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
         </form>
       )}
 
-      {/* Staff & Permissions */}
+      {/* Staff & Permissions — Username & Password Accounts */}
       {activeTab === 'staff' && isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!invEmail.trim() || !invName.trim()) return;
-              await createStaffInvite({
-                email: invEmail,
-                displayName: invName,
-                role: invRole,
-                phoneNumber: invPhone,
-                canEditBills: invCanEdit,
-                canCancelBills: invCanCancel,
-                canViewReports: invCanReports,
-                canManageProducts: invCanProducts,
-              });
-              setInvEmail('');
-              setInvName('');
-              setInvPhone('');
+              if (!staffUsername.trim() || !staffPassword.trim() || !invName.trim()) return;
+              setCreatingStaff(true);
+              try {
+                const res = await createStaffWithPassword({
+                  username: staffUsername,
+                  password: staffPassword,
+                  displayName: invName,
+                  role: invRole,
+                  phoneNumber: invPhone,
+                  canEditBills: invCanEdit,
+                  canCancelBills: invCanCancel,
+                  canViewReports: invCanReports,
+                  canManageProducts: invCanProducts,
+                });
+                setLastCreatedStaff({
+                  name: invName.trim(),
+                  username: res.username,
+                  password: staffPassword.trim(),
+                });
+                setStaffUsername('');
+                setStaffPassword('');
+                setInvName('');
+                setInvPhone('');
+              } catch {
+                // error toast already shown
+              } finally {
+                setCreatingStaff(false);
+              }
             }}
             className="lg:col-span-5 rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 space-y-3 h-fit text-xs"
           >
             <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display flex items-center gap-2">
               <UserPlus className="w-4 h-4 text-cyan-500" />
-              {tr(lang, 'Invite Staff Member (Google Sign-In)', 'సిబ్బందిని ఆహ్వానించండి (గూగుల్ సైన్-ఇన్)')}
+              {tr(lang, 'Add Staff / Co-Admin (Username & Password)', 'సిబ్బంది / సహ-అడ్మిన్ జోడించండి (యూజర్‌నేమ్ & పాస్‌వర్డ్)')}
             </h3>
-            <input
-              type="email"
-              required
-              value={invEmail}
-              onChange={(e) => setInvEmail(e.target.value)}
-              placeholder={tr(lang, 'Staff Google Email *', 'సిబ్బంది గూగుల్ ఇమెయిల్ *')}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-            />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {tr(
+                lang,
+                'No Google account needed. Create a username and password here and staff can log in immediately.',
+                'గూగుల్ ఖాతా అవసరం లేదు. ఇక్కడ యూజర్‌నేమ్ మరియు పాస్‌వర్డ్ సృష్టించండి — సిబ్బంది వెంటనే లాగిన్ అవ్వొచ్చు.',
+              )}
+            </p>
             <input
               type="text"
               required
               value={invName}
               onChange={(e) => setInvName(e.target.value)}
-              placeholder={tr(lang, 'Staff Name *', 'సిబ్బంది పేరు *')}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              placeholder={tr(lang, 'Full Name * (e.g. Ravi Kumar)', 'పూర్తి పేరు * (ఉదా. రవి కుమార్)')}
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
             />
+            <input
+              type="text"
+              required
+              autoCapitalize="none"
+              autoCorrect="off"
+              value={staffUsername}
+              onChange={(e) =>
+                setStaffUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))
+              }
+              placeholder={tr(lang, 'Username * (e.g. ravi, cashier1)', 'యూజర్‌నేమ్ * (ఉదా. ravi, cashier1)')}
+              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
+            />
+            <div className="relative">
+              <input
+                type={showStaffPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={staffPassword}
+                onChange={(e) => setStaffPassword(e.target.value)}
+                placeholder={tr(lang, 'Password * (min 6 characters)', 'పాస్‌వర్డ్ * (కనీసం 6 అక్షరాలు)')}
+                className="w-full pl-3 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+              <button
+                type="button"
+                onClick={() => setShowStaffPassword((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer"
+              >
+                {showStaffPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={invRole}
@@ -1520,7 +1709,7 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               >
                 <option value="cashier">{tr(lang, 'Cashier / Staff', 'క్యాషియర్ / సిబ్బంది')}</option>
-                <option value="admin">{tr(lang, 'Co-Admin', 'సహ-అడ్మిన్')}</option>
+                <option value="admin">{tr(lang, 'Co-Admin (Full Access)', 'సహ-అడ్మిన్ (పూర్తి హక్కులు)')}</option>
               </select>
               <input
                 type="tel"
@@ -1531,47 +1720,85 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
               />
             </div>
 
-            <div className="space-y-1.5 pt-1">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={invCanProducts}
-                  onChange={(e) => setInvCanProducts(e.target.checked)}
-                />
-                {tr(lang, 'Can manage products & stock', 'వస్తువులు & స్టాక్ నిర్వహించవచ్చు')}
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={invCanReports}
-                  onChange={(e) => setInvCanReports(e.target.checked)}
-                />
-                {tr(lang, 'Can view reports', 'రిపోర్టులు చూడవచ్చు')}
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={invCanCancel}
-                  onChange={(e) => setInvCanCancel(e.target.checked)}
-                />
-                {tr(lang, 'Can cancel bills', 'బిల్లులు రద్దు చేయవచ్చు')}
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={invCanEdit}
-                  onChange={(e) => setInvCanEdit(e.target.checked)}
-                />
-                {tr(lang, 'Can edit bills directly', 'బిల్లులను నేరుగా సవరించవచ్చు')}
-              </label>
-            </div>
+            {invRole === 'cashier' && (
+              <div className="space-y-1.5 pt-1">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={invCanProducts}
+                    onChange={(e) => setInvCanProducts(e.target.checked)}
+                  />
+                  {tr(lang, 'Can manage products & stock', 'వస్తువులు & స్టాక్ నిర్వహించవచ్చు')}
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={invCanReports}
+                    onChange={(e) => setInvCanReports(e.target.checked)}
+                  />
+                  {tr(lang, 'Can view reports', 'రిపోర్టులు చూడవచ్చు')}
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={invCanCancel}
+                    onChange={(e) => setInvCanCancel(e.target.checked)}
+                  />
+                  {tr(lang, 'Can cancel bills', 'బిల్లులు రద్దు చేయవచ్చు')}
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={invCanEdit}
+                    onChange={(e) => setInvCanEdit(e.target.checked)}
+                  />
+                  {tr(lang, 'Can edit bills directly', 'బిల్లులను నేరుగా సవరించవచ్చు')}
+                </label>
+              </div>
+            )}
 
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-semibold cursor-pointer"
+              disabled={creatingStaff}
+              className="w-full py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-bold disabled:opacity-50 cursor-pointer"
             >
-              {tr(lang, 'Send Staff Invite', 'ఆహ్వానం పంపండి')}
+              {creatingStaff
+                ? tr(lang, 'Creating Account...', 'ఖాతా సృష్టిస్తోంది...')
+                : tr(lang, 'Create Login Account', 'లాగిన్ ఖాతా సృష్టించండి')}
             </button>
+
+            {lastCreatedStaff && (
+              <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 space-y-1.5">
+                <p className="font-bold">
+                  {tr(lang, 'Account Ready for', 'ఖాతా సిద్ధంగా ఉంది:')} {lastCreatedStaff.name}
+                </p>
+                <p className="font-mono text-[11px]">
+                  {tr(lang, 'Username:', 'యూజర్‌నేమ్:')} <strong>{lastCreatedStaff.username}</strong>
+                  <br />
+                  {tr(lang, 'Password:', 'పాస్‌వర్డ్:')} <strong>{lastCreatedStaff.password}</strong>
+                </p>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(
+                        `Usha Cement Work Login\nUsername: ${lastCreatedStaff.username}\nPassword: ${lastCreatedStaff.password}`,
+                      );
+                      pushToast({
+                        type: 'success',
+                        title: tr(lang, 'Login details copied', 'లాగిన్ వివరాలు కాపీ అయ్యాయి'),
+                      });
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  {tr(lang, 'Copy Login Details', 'వివరాలు కాపీ చేయి')}
+                </button>
+              </div>
+            )}
           </form>
 
           <div className="lg:col-span-7 space-y-4">
@@ -1585,7 +1812,14 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                   className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
                   <div>
-                    <p className="font-bold text-slate-900 dark:text-white">{u.displayName}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-bold text-slate-900 dark:text-white">{u.displayName}</p>
+                      {u.username && (
+                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-[#0A2240] dark:text-cyan-300 font-mono text-[10px] font-bold">
+                          @{u.username}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-slate-400">
                       {u.email} · {translateStatus(u.role, lang)} ({translateStatus(u.status, lang)})
                     </p>
@@ -1611,36 +1845,38 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
               ))}
             </div>
 
-            <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 space-y-2">
-              <h4 className="text-sm font-bold text-[#0A2240] dark:text-white font-display">
-                {tr(lang, 'Invitations', 'ఆహ్వానాలు')} ({invites.length})
-              </h4>
-              {invites.map((inv) => (
-                <div
-                  key={inv.id}
-                  className="p-3 rounded-xl border border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs"
-                >
-                  <div>
-                    <p className="font-semibold">
-                      {inv.displayName} ({inv.email})
-                    </p>
-                    <p className="text-slate-400">
-                      {translateStatus(inv.role, lang)} · {tr(lang, 'Status:', 'స్థితి:')}{' '}
-                      {translateStatus(inv.status, lang)}
-                    </p>
+            {invites.length > 0 && (
+              <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 space-y-2">
+                <h4 className="text-sm font-bold text-[#0A2240] dark:text-white font-display">
+                  {tr(lang, 'Past Invitations', 'పాత ఆహ్వానాలు')} ({invites.length})
+                </h4>
+                {invites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="p-3 rounded-xl border border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <p className="font-semibold">
+                        {inv.displayName} ({inv.email})
+                      </p>
+                      <p className="text-slate-400">
+                        {translateStatus(inv.role, lang)} · {tr(lang, 'Status:', 'స్థితి:')}{' '}
+                        {translateStatus(inv.status, lang)}
+                      </p>
+                    </div>
+                    {inv.status === 'pending' && (
+                      <button
+                        type="button"
+                        onClick={() => void revokeInvite(inv.id)}
+                        className="text-rose-600 font-semibold cursor-pointer"
+                      >
+                        {tr(lang, 'Revoke', 'రద్దు చేయి')}
+                      </button>
+                    )}
                   </div>
-                  {inv.status === 'pending' && (
-                    <button
-                      type="button"
-                      onClick={() => void revokeInvite(inv.id)}
-                      className="text-rose-600 font-semibold cursor-pointer"
-                    >
-                      {tr(lang, 'Revoke', 'రద్దు చేయి')}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -1,42 +1,70 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Box,
+  Barcode,
   Camera,
+  Download,
   Edit3,
-  History,
+  Image as ImageIcon,
+  Languages,
   Layers,
   PackagePlus,
+  Plus,
   RotateCcw,
+  Ruler,
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { Product } from '../types';
-import { compressImageFile, formatCurrency, formatDateTime, parseVariantsSummary } from '../utils/format';
+import { generateCode128DataUrl } from '../utils/barcode';
+import { formatCurrency, compressImageFile, parseVariantsSummary } from '../utils/format';
 import {
   resolveCategoryName,
   resolveProductName,
   tr,
-  translateStatus,
   translateUnit,
   translateVariant,
 } from '../utils/i18n';
+import { translateProductNameToTelugu } from '../utils/teluguTranslate';
+import { BarcodeGraphic } from './BarcodeGraphic';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { SafeImage } from './SafeImage';
 
+interface EditableSizeRow {
+  id: string;
+  label: string;
+  price: string;
+  purchasePrice?: number;
+}
+
+function generateCode128Token(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
 export function ProductsView({
   initialTab = 'catalog',
-  onOpenShowroom,
 }: {
-  initialTab?: 'catalog' | 'categories' | 'history' | 'trash';
-  onOpenShowroom?: () => void;
+  initialTab?: 'catalog' | 'categories' | 'trash';
 }) {
   const {
     products,
     categories,
-    inventoryTransactions,
     isAdmin,
     userAccount,
     catalogLanguage,
@@ -52,7 +80,7 @@ export function ProductsView({
 
   const lang = catalogLanguage;
   const canManage = isAdmin || Boolean(userAccount?.canManageProducts);
-  const [tab, setTab] = useState<'catalog' | 'categories' | 'history' | 'trash'>(initialTab);
+  const [tab, setTab] = useState<'catalog' | 'categories' | 'trash'>(initialTab);
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
 
@@ -61,6 +89,7 @@ export function ProductsView({
   }, [initialTab]);
 
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
+  const [sizeRows, setSizeRows] = useState<EditableSizeRow[]>([]);
   const [scannerOpen, setScannerOpen] = useState(false);
 
   const [stockModalProd, setStockModalProd] = useState<Product | null>(null);
@@ -90,27 +119,86 @@ export function ProductsView({
     });
   }, [catFilter, products, search, tab]);
 
+  const computeNextProductCode = () => {
+    let maxNum = 0;
+    for (const p of products) {
+      const m = (p.productCode || '').match(/(\d+)$/);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+    const next = maxNum + 1;
+    return `UCW-${String(next).padStart(3, '0')}`;
+  };
+
   const openNewProduct = () => {
+    setSizeRows([]);
     setEditingProduct({
-      productCode: `UCW-${Math.floor(100 + Math.random() * 900)}`,
+      productCode: computeNextProductCode(),
       name: '',
       nameTe: '',
-      category: categories[0]?.name || 'Darwaja',
-      barcode: '',
+      category: categories[0]?.name || 'Cement',
+      barcode: generateCode128Token(),
       purchasePrice: 0,
       sellingPrice: 0,
       stock: 0,
-      lowStockThreshold: 10,
+      lowStockThreshold: 0,
       taxRate: 0,
       unit: 'Piece',
       variantsSummary: '',
-      imageUrl: '/src/assets/images/product_rcc_rings_1795879833190.jpg',
+      imageUrl: '',
       description: '',
     });
   };
 
+  const openEditProduct = (p: Product) => {
+    const parsed = parseVariantsSummary(p.variantsSummary);
+    setSizeRows(
+      parsed.map((v, idx) => ({
+        id: `sz_${idx}_${Date.now()}`,
+        label: v.label,
+        price: String(v.price),
+        purchasePrice: v.purchasePrice,
+      })),
+    );
+    setEditingProduct({
+      ...p,
+      barcode: p.barcode || generateCode128Token(),
+    });
+  };
+
+  const handleAutoTranslate = () => {
+    if (!editingProduct) return;
+    const eng = (editingProduct.name || '').trim();
+    if (!eng) {
+      pushToast({
+        type: 'error',
+        title: tr(lang, 'Enter Product Name (English) first', 'ముందుగా ఇంగ్లీష్ పేరు నమోదు చేయండి'),
+      });
+      return;
+    }
+    const translated = translateProductNameToTelugu(eng);
+    setEditingProduct({ ...editingProduct, nameTe: translated });
+  };
+
+  const handleDownloadBarcodePng = () => {
+    if (!editingProduct) return;
+    const code = (editingProduct.barcode || editingProduct.productCode || '').trim();
+    if (!code) return;
+    const dataUrl = generateCode128DataUrl(code, 560, 140, true);
+    if (!dataUrl) return;
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${(editingProduct.productCode || code).replace(/[^a-zA-Z0-9_-]/g, '_')}-barcode.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editingProduct) return;
     try {
       const dataUrl = await compressImageFile(file, 480, 110000);
@@ -124,33 +212,82 @@ export function ProductsView({
     }
   };
 
+  const handleAddSizeRow = () => {
+    setSizeRows((prev) => [
+      ...prev,
+      {
+        id: `sz_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        label: '',
+        price: '',
+      },
+    ]);
+  };
+
+  const handleUpdateSizeRow = (id: string, field: 'label' | 'price', value: string) => {
+    setSizeRows((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, [field]: value } : row)),
+    );
+  };
+
+  const handleRemoveSizeRow = (id: string) => {
+    setSizeRows((prev) => prev.filter((row) => row.id !== id));
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProduct?.name?.trim() || !editingProduct.productCode?.trim()) {
+    const cleanName = (editingProduct?.name || '').trim();
+    const cleanCode = (editingProduct?.productCode || '').trim() || computeNextProductCode();
+    const cleanCategory = (editingProduct?.category || '').trim() || 'Cement';
+
+    if (!cleanName) {
       pushToast({
         type: 'error',
-        title: tr(lang, 'Product code and name are required', 'వస్తువు కోడ్ మరియు పేరు అవసరం'),
+        title: tr(lang, 'Product name is required', 'వస్తువు పేరు అవసరం'),
       });
       return;
     }
+
+    // Serialize visual Size Names & Prices rows into variantsSummary
+    const validSizeEntries = sizeRows
+      .map((r) => ({
+        label: r.label.trim().replace(/[|;]/g, ' '),
+        price: Number(r.price),
+        purchasePrice: r.purchasePrice,
+      }))
+      .filter((r) => r.label.length > 0 && Number.isFinite(r.price) && r.price >= 0);
+
+    const serializedVariants = validSizeEntries
+      .map((r) =>
+        r.purchasePrice !== undefined && Number.isFinite(r.purchasePrice)
+          ? `${r.label}|${r.price}|${r.purchasePrice}`
+          : `${r.label}|${r.price}`,
+      )
+      .join('; ');
+
+    const defaultSellingPrice =
+      Number(editingProduct?.sellingPrice || 0) > 0
+        ? Number(editingProduct?.sellingPrice || 0)
+        : validSizeEntries[0]?.price || 0;
+
     await upsertProduct({
-      id: editingProduct.id,
-      productCode: editingProduct.productCode,
-      name: editingProduct.name,
-      nameTe: editingProduct.nameTe,
-      category: editingProduct.category || 'Well & Septic Rings',
-      barcode: editingProduct.barcode,
-      purchasePrice: Number(editingProduct.purchasePrice || 0),
-      sellingPrice: Number(editingProduct.sellingPrice || 0),
-      stock: Number(editingProduct.stock || 0),
-      lowStockThreshold: Number(editingProduct.lowStockThreshold ?? 10),
+      id: editingProduct?.id,
+      productCode: cleanCode,
+      name: cleanName,
+      nameTe: (editingProduct?.nameTe || '').trim(),
+      category: cleanCategory,
+      barcode: (editingProduct?.barcode || '').trim(),
+      purchasePrice: Number(editingProduct?.purchasePrice || 0),
+      sellingPrice: defaultSellingPrice,
+      stock: Number(editingProduct?.stock || 0),
+      lowStockThreshold: Number(editingProduct?.lowStockThreshold ?? 0),
       taxRate: 0,
-      unit: editingProduct.unit,
-      variantsSummary: editingProduct.variantsSummary,
-      imageUrl: editingProduct.imageUrl,
-      description: editingProduct.description,
+      unit: (editingProduct?.unit || 'Piece').trim() || 'Piece',
+      variantsSummary: serializedVariants,
+      imageUrl: (editingProduct?.imageUrl || '').trim(),
+      description: editingProduct?.description || '',
     });
     setEditingProduct(null);
+    setSizeRows([]);
   };
 
   return (
@@ -162,7 +299,6 @@ export function ProductsView({
             [
               { id: 'catalog', label: tr(lang, 'Products', 'వస్తువులు') },
               { id: 'categories', label: tr(lang, 'Categories', 'వర్గాలు') },
-              { id: 'history', label: tr(lang, 'Stock History', 'స్టాక్ చరిత్ర') },
               { id: 'trash', label: tr(lang, 'Trash', 'ట్రాష్') },
             ] as const
           ).map((t) => (
@@ -182,16 +318,6 @@ export function ProductsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {onOpenShowroom && (
-            <button
-              type="button"
-              onClick={onOpenShowroom}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-amber-500/15 text-amber-900 dark:text-amber-300 text-xs font-semibold cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-500/25"
-            >
-              <Box className="w-4 h-4" />
-              {tr(lang, '3D Showroom', '3D షోరూమ్')}
-            </button>
-          )}
           {isAdmin && (
             <button
               type="button"
@@ -298,18 +424,10 @@ export function ProductsView({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
                       <div>
                         <span className="block text-[10px] text-slate-400">
-                          {tr(lang, 'Buy', 'కొనుగోలు')}
-                        </span>
-                        <span className="font-mono-num font-semibold">
-                          {formatCurrency(p.purchasePrice)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="block text-[10px] text-slate-400">
-                          {tr(lang, 'Sell', 'అమ్మకం')}
+                          {tr(lang, 'Price', 'ధర')}
                         </span>
                         <span className="font-mono-num font-bold text-[#1D4ED8] dark:text-cyan-400">
                           {formatCurrency(p.sellingPrice)}
@@ -346,7 +464,7 @@ export function ProductsView({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setEditingProduct(p)}
+                              onClick={() => openEditProduct(p)}
                               className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                               title={tr(lang, 'Edit product', 'వస్తువును సవరించండి')}
                             >
@@ -455,182 +573,158 @@ export function ProductsView({
         </div>
       )}
 
-      {tab === 'history' && (
-        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 font-bold text-sm">
-            <History className="w-4 h-4 text-cyan-500" />
-            <span>{tr(lang, 'Stock Movement Audit Log', 'స్టాక్ మార్పుల చరిత్ర')}</span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800/60 text-left text-slate-500">
-                <tr>
-                  <th className="py-2.5 px-4">{tr(lang, 'Date', 'తేదీ')}</th>
-                  <th className="py-2.5 px-4">{tr(lang, 'Product', 'వస్తువు')}</th>
-                  <th className="py-2.5 px-4">{tr(lang, 'Type', 'రకం')}</th>
-                  <th className="py-2.5 px-4 text-right">{tr(lang, 'Change', 'మార్పు')}</th>
-                  <th className="py-2.5 px-4 text-right">{tr(lang, 'New Stock', 'కొత్త స్టాక్')}</th>
-                  <th className="py-2.5 px-4">{tr(lang, 'Note', 'గమనిక')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {inventoryTransactions.slice(0, 100).map((tx) => (
-                  <tr key={tx.id}>
-                    <td className="py-2.5 px-4 text-slate-400">{formatDateTime(tx.createdAt)}</td>
-                    <td className="py-2.5 px-4 font-semibold">
-                      {resolveProductName(
-                        { productId: tx.productId, productName: tx.productName },
-                        products,
-                        lang,
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 font-semibold">{translateStatus(tx.type, lang)}</td>
-                    <td
-                      className={`py-2.5 px-4 text-right font-mono-num font-bold ${
-                        tx.quantityChange >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                      }`}
-                    >
-                      {tx.quantityChange > 0 ? `+${tx.quantityChange}` : tx.quantityChange}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono-num">{tx.newStock}</td>
-                    <td className="py-2.5 px-4 text-slate-500">{tx.note}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
       {/* Add/Edit Product Modal */}
       {editingProduct && (
-        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={handleSaveProduct}
-            className="max-w-xl w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 my-auto"
+            className="max-w-lg w-full max-h-[92vh] rounded-3xl bg-white dark:bg-slate-900 border border-[#EAE2D7] dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col"
           >
-            <h3 className="text-base font-bold text-[#0A2240] dark:text-white font-display">
-              {editingProduct.id
-                ? tr(lang, 'Edit Product', 'వస్తువును సవరించండి')
-                : tr(lang, 'Add Cement / Precast Product', 'కొత్త సిమెంట్ వస్తువును జోడించండి')}
-            </h3>
+            {/* Navy Header */}
+            <div className="bg-[#0A2240] text-white px-5 py-4 flex items-center justify-between shrink-0">
+              <h3 className="text-base sm:text-lg font-bold font-display">
+                {editingProduct.id
+                  ? tr(lang, 'Edit Product', 'వస్తువును సవరించండి')
+                  : tr(lang, 'Add Product', 'కొత్త వస్తువును జోడించండి')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProduct(null);
+                  setSizeRows([]);
+                }}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                aria-label={tr(lang, 'Close', 'మూసివేయి')}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {/* Product Name (English) */}
               <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Product Code *', 'వస్తువు కోడ్ *')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingProduct.productCode || ''}
-                  onChange={(e) =>
-                    setEditingProduct({ ...editingProduct, productCode: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Category *', 'వర్గం *')}
-                </label>
-                <select
-                  value={editingProduct.category || ''}
-                  onChange={(e) =>
-                    setEditingProduct({ ...editingProduct, category: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.name}>
-                      {resolveCategoryName(c.name, categories, lang)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Product Name *', 'వస్తువు పేరు *')}
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  {tr(lang, 'Product Name (English) *', 'వస్తువు పేరు (ఇంగ్లీష్) *')}
                 </label>
                 <input
                   type="text"
                   required
                   value={editingProduct.name || ''}
                   onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  placeholder={tr(lang, 'e.g., Darwaja, Tulasikota, Goalm', 'ఉదా: Darwaja, Tulasikota')}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
                 />
               </div>
+
+              {/* Telugu Name + Auto-Translate */}
               <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Telugu Name', 'తెలుగు పేరు')}
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                    {tr(lang, 'Telugu Name (తెలుగు)', 'తెలుగు పేరు (తెలుగు)')}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleAutoTranslate}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#9A4E1C] dark:text-amber-400 hover:underline cursor-pointer"
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    {tr(lang, 'Auto-Translate', 'ఆటో-అనువాదం')}
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={editingProduct.nameTe || ''}
                   onChange={(e) =>
                     setEditingProduct({ ...editingProduct, nameTe: e.target.value })
                   }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  placeholder={tr(lang, 'తెలుగు పేరు (ఐచ్ఛికం)', 'తెలుగు పేరు (ఐచ్ఛికం)')}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
                 />
               </div>
-              <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Barcode', 'బార్‌కోడ్')}
-                </label>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    value={editingProduct.barcode || ''}
-                    onChange={(e) =>
-                      setEditingProduct({ ...editingProduct, barcode: e.target.value })
-                    }
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
+
+              {/* Product Code / Code 128 Barcode + Generate Code 128 + Live Barcode PNG */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                    {tr(lang, 'Product Code / Code 128 Barcode', 'వస్తువు కోడ్ / కోడ్ 128 బార్‌కోడ్')}
+                  </label>
                   <button
                     type="button"
-                    onClick={() => setScannerOpen(true)}
-                    className="px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer"
-                    title={tr(lang, 'Scan Barcode', 'బార్‌కోడ్ స్కాన్')}
+                    onClick={() =>
+                      setEditingProduct({ ...editingProduct, barcode: generateCode128Token() })
+                    }
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#9A4E1C] dark:text-amber-400 hover:underline cursor-pointer shrink-0"
                   >
-                    <Camera className="w-4 h-4" />
+                    <Barcode className="w-3.5 h-3.5" />
+                    {tr(lang, 'Generate Code 128', 'కోడ్ 128 తయారు చేయి')}
                   </button>
                 </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    value={editingProduct.productCode || ''}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, productCode: e.target.value })
+                    }
+                    placeholder="UCW-001"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm font-mono text-slate-900 dark:text-white"
+                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={editingProduct.barcode || ''}
+                      onChange={(e) =>
+                        setEditingProduct({ ...editingProduct, barcode: e.target.value })
+                      }
+                      placeholder="Code 128"
+                      className="min-w-0 flex-1 px-3 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm font-mono text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setScannerOpen(true)}
+                      className="px-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 cursor-pointer shrink-0"
+                      title={tr(lang, 'Scan Barcode', 'బార్‌కోడ్ స్కాన్')}
+                    >
+                      <Camera className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live Code 128 Barcode Card + PNG Download */}
+                {(editingProduct.barcode || editingProduct.productCode) && (
+                  <div className="rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-white px-3 py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 flex justify-center overflow-hidden">
+                      <BarcodeGraphic
+                        value={(editingProduct.barcode || editingProduct.productCode || '').trim()}
+                        height={46}
+                        showValue
+                        className="px-0 py-0"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadBarcodePng}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E6DFD3] bg-[#FAF8F5] text-xs font-bold text-[#9A4E1C] hover:bg-amber-50 cursor-pointer shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      PNG
+                    </button>
+                  </div>
+                )}
               </div>
+
+              {/* Default Selling Price */}
               <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Unit', 'యూనిట్')}
-                </label>
-                <input
-                  type="text"
-                  value={editingProduct.unit || 'Piece'}
-                  onChange={(e) => setEditingProduct({ ...editingProduct, unit: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Purchase Price (₹)', 'కొనుగోలు ధర (₹)')}
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  {tr(lang, 'Default Selling Price (₹) *', 'అమ్మకం ధర (₹) *')}
                 </label>
                 <input
                   type="number"
                   min={0}
-                  value={editingProduct.purchasePrice ?? 0}
-                  onChange={(e) =>
-                    setEditingProduct({
-                      ...editingProduct,
-                      purchasePrice: Number(e.target.value || 0),
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Selling Price (₹)', 'అమ్మకం ధర (₹)')}
-                </label>
-                <input
-                  type="number"
-                  min={0}
+                  step="any"
                   value={editingProduct.sellingPrice ?? 0}
                   onChange={(e) =>
                     setEditingProduct({
@@ -638,85 +732,243 @@ export function ProductsView({
                       sellingPrice: Number(e.target.value || 0),
                     })
                   }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm font-mono-num text-slate-900 dark:text-white"
                 />
               </div>
+
+              {/* Stock & Low Threshold */}
               <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Current Stock', 'ప్రస్తుత స్టాక్')}
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  {tr(lang, 'Stock & Low Threshold', 'స్టాక్ & తక్కువ స్టాక్ అలర్ట్')}
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <input
+                    type="number"
+                    value={editingProduct.stock ?? 0}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, stock: Number(e.target.value || 0) })
+                    }
+                    placeholder={tr(lang, 'Stock', 'స్టాక్')}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm font-mono-num text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={editingProduct.lowStockThreshold ?? 0}
+                    onChange={(e) =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        lowStockThreshold: Number(e.target.value || 0),
+                      })
+                    }
+                    placeholder={tr(lang, 'Low Threshold', 'తక్కువ అలర్ట్')}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm font-mono-num text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              {/* Unit */}
+              <div>
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  {tr(lang, 'Unit', 'యూనిట్')}
                 </label>
                 <input
-                  type="number"
-                  value={editingProduct.stock ?? 0}
-                  onChange={(e) =>
-                    setEditingProduct({ ...editingProduct, stock: Number(e.target.value || 0) })
-                  }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num"
+                  type="text"
+                  list="ucw-unit-suggestions"
+                  value={editingProduct.unit || 'Piece'}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, unit: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
                 />
+                <datalist id="ucw-unit-suggestions">
+                  <option value="Piece" />
+                  <option value="Set" />
+                  <option value="Pair" />
+                  <option value="Bag" />
+                  <option value="Sq.ft" />
+                  <option value="Running ft" />
+                  <option value="Box" />
+                </datalist>
               </div>
-              <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Low Stock Alert', 'తక్కువ స్టాక్ అలర్ట్')}
-                </label>
+
+              {/* Size Names & Prices Card */}
+              <div className="rounded-2xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800/40 p-4 space-y-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                    <Ruler className="w-4 h-4 text-[#9A4E1C] dark:text-amber-400" />
+                    <span>{tr(lang, 'Size Names & Prices', 'సైజు పేర్లు & ధరలు')}</span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {tr(
+                      lang,
+                      'Add each size name and its selling price separately for one-tap billing.',
+                      'ఒకే ట్యాప్ బిల్లింగ్ కోసం ప్రతి సైజు పేరు మరియు దాని అమ్మకం ధరను విడిగా జోడించండి.',
+                    )}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAddSizeRow}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold hover:bg-[#1D4ED8] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {tr(lang, 'Add Size', 'సైజు జోడించు')}
+                </button>
+
+                {sizeRows.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#D8CEC0] dark:border-slate-700 bg-white/70 dark:bg-slate-900/50 px-4 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {tr(
+                      lang,
+                      'No separate sizes added. Default selling price above will be used, or click "+ Add Size".',
+                      'వేరే సైజులు జోడించలేదు. పైనున్న అమ్మకం ధర ఉపయోగించబడుతుంది లేదా "+ సైజు జోడించు" నొక్కండి.',
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {sizeRows.map((row) => (
+                      <div key={row.id} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={row.label}
+                          onChange={(e) => handleUpdateSizeRow(row.id, 'label', e.target.value)}
+                          placeholder={tr(lang, 'Size name (e.g. 3 x 1)', 'సైజు పేరు (ఉదా: 3 x 1)')}
+                          className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={row.price}
+                          onChange={(e) => handleUpdateSizeRow(row.id, 'price', e.target.value)}
+                          placeholder="₹"
+                          className="w-24 px-3 py-2 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-num text-slate-900 dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveSizeRow(row.id)}
+                          className="p-2 rounded-xl border border-rose-200 dark:border-rose-900 bg-white dark:bg-slate-900 text-rose-500 hover:bg-rose-50 cursor-pointer shrink-0"
+                          title={tr(lang, 'Remove size', 'సైజు తొలగించు')}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Product Photo (Upload, Camera, or URL) Card */}
+              <div className="rounded-2xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800/40 p-4 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                  <ImageIcon className="w-4 h-4 text-[#9A4E1C] dark:text-amber-400" />
+                  <span>
+                    {tr(lang, 'Product Photo (Upload, Camera, or URL)', 'వస్తువు ఫోటో (అప్‌లోడ్, కెమెరా, లేదా URL)')}
+                  </span>
+                </div>
+
+                {/* Square Thumbnail Preview */}
+                <div className="relative w-28 h-28 rounded-2xl border border-[#E6DFD3] dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden flex items-center justify-center">
+                  {editingProduct.imageUrl ? (
+                    <>
+                      <SafeImage
+                        src={editingProduct.imageUrl}
+                        alt={editingProduct.name || 'Product'}
+                        className="w-full h-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setEditingProduct({ ...editingProduct, imageUrl: '' })}
+                        className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-slate-900/75 text-white flex items-center justify-center hover:bg-rose-600 cursor-pointer"
+                        title={tr(lang, 'Remove photo', 'ఫోటో తొలగించు')}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  ) : (
+                    <svg viewBox="0 0 80 80" className="w-16 h-16 text-slate-400" fill="none">
+                      <polygon
+                        points="40,18 68,32 40,46 12,32"
+                        fill="#CBD5E1"
+                        stroke="#475569"
+                        strokeWidth="2.5"
+                        strokeLinejoin="round"
+                      />
+                      <polygon
+                        points="12,32 40,46 40,56 12,42"
+                        fill="#94A3B8"
+                        stroke="#475569"
+                        strokeWidth="2.5"
+                        strokeLinejoin="round"
+                      />
+                      <polygon
+                        points="68,32 40,46 40,56 68,42"
+                        fill="#64748B"
+                        stroke="#475569"
+                        strokeWidth="2.5"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  )}
+                </div>
+
+                {/* Upload from Device + Take Camera Photo */}
+                <div className="flex flex-col items-start gap-2">
+                  <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+                    <Upload className="w-4 h-4 text-[#9A4E1C] dark:text-amber-400" />
+                    <span>{tr(lang, 'Upload from Device', 'డివైస్ నుండి అప్‌లోడ్')}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleImageUpload}
+                      className="hidden"
+                    />
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+                    <Camera className="w-4 h-4 text-slate-700 dark:text-slate-300" />
+                    <span>{tr(lang, 'Take Camera Photo', 'కెమెరాతో ఫోటో తీయండి')}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handleImageUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {/* Or paste image URL */}
                 <input
-                  type="number"
-                  min={0}
-                  value={editingProduct.lowStockThreshold ?? 10}
-                  onChange={(e) =>
-                    setEditingProduct({
-                      ...editingProduct,
-                      lowStockThreshold: Number(e.target.value || 0),
-                    })
+                  type="url"
+                  value={
+                    editingProduct.imageUrl && !editingProduct.imageUrl.startsWith('data:')
+                      ? editingProduct.imageUrl
+                      : ''
                   }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono-num"
+                  onChange={(e) =>
+                    setEditingProduct({ ...editingProduct, imageUrl: e.target.value })
+                  }
+                  placeholder={tr(lang, 'Or paste image URL (https://...)', 'లేదా ఇమేజ్ URL పేస్ట్ చేయండి (https://...)')}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                 />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-500 mb-1">
-                  {tr(lang, 'Product Photo', 'వస్తువు ఫోటో')}
-                </label>
-                <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 cursor-pointer w-full justify-center">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{tr(lang, 'Upload Image', 'చిత్రం అప్‌లోడ్')}</span>
-                  <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
-                </label>
               </div>
             </div>
 
-            <div className="text-xs">
-              <label className="block font-semibold text-slate-500 mb-1">
-                {tr(
-                  lang,
-                  'Size Variants (optional: Label|SellPrice|BuyPrice; ...)',
-                  'సైజు రకాలు (ఐచ్ఛికం: పేరు|అమ్మకం ధర|కొనుగోలు ధర; ...)',
-                )}
-              </label>
-              <input
-                type="text"
-                value={editingProduct.variantsSummary || ''}
-                onChange={(e) =>
-                  setEditingProduct({ ...editingProduct, variantsSummary: e.target.value })
-                }
-                placeholder={tr(
-                  lang,
-                  '3ft x 1ft|950|680; 4ft x 1ft|1450|1050',
-                  '3అ x 1అ|950|680; 4అ x 1అ|1450|1050',
-                )}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
+            {/* Sticky Footer */}
+            <div className="border-t border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-3.5 flex justify-end gap-2.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setEditingProduct(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                onClick={() => {
+                  setEditingProduct(null);
+                  setSizeRows([]);
+                }}
+                className="px-5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 cursor-pointer"
               >
                 {tr(lang, 'Cancel', 'రద్దు చేయి')}
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
+                className="px-6 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold hover:bg-[#1D4ED8] cursor-pointer shadow-sm"
               >
                 {tr(lang, 'Save Product', 'వస్తువును సేవ్ చేయి')}
               </button>
@@ -728,7 +980,7 @@ export function ProductsView({
       {/* Adjust Stock Modal */}
       {stockModalProd && (
         <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
+          <div className="max-w-sm w-full max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-2xl">
             <h4 className="font-bold text-sm text-[#0A2240] dark:text-white">
               {tr(lang, 'Adjust Stock', 'స్టాక్ సర్దుబాటు')} —{' '}
               {resolveProductName(stockModalProd, products, lang)}

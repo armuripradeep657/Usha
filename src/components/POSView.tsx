@@ -5,11 +5,12 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  Camera,
   CheckCircle2,
+  Languages,
   Loader2,
   MessageCircle,
   Minus,
+  PackagePlus,
   Plus,
   QrCode,
   Search,
@@ -29,7 +30,6 @@ import type {
 } from '../types';
 import { formatCurrency, parseVariantsSummary } from '../utils/format';
 import {
-  resolveCategoryName,
   resolveCompanyName,
   resolveOwnerName,
   resolveProductName,
@@ -38,8 +38,8 @@ import {
   translateUnit,
   translateVariant,
 } from '../utils/i18n';
+import { translateProductNameToTelugu } from '../utils/teluguTranslate';
 import { buildUpiQrUri } from '../utils/upi';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { SafeImage } from './SafeImage';
 
 interface POSViewProps {
@@ -59,7 +59,6 @@ export function POSView({
 }: POSViewProps) {
   const {
     business,
-    categories,
     products,
     customers,
     upiSettings,
@@ -68,6 +67,7 @@ export function POSView({
     createBill,
     editBill,
     upsertCustomer,
+    upsertProduct,
     updateUpiSettings,
     pushToast,
   } = useApp();
@@ -83,9 +83,18 @@ export function POSView({
   const [savingNewCustomer, setSavingNewCustomer] = useState(false);
 
   const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('ALL');
-  const [scannerOpen, setScannerOpen] = useState(false);
   const [variantModalProduct, setVariantModalProduct] = useState<Product | null>(null);
+
+  // Custom Product modal state (adds to current bill and optionally directly to Products catalog)
+  const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [customName, setCustomName] = useState('');
+  const [customNameTe, setCustomNameTe] = useState('');
+  const [customVariant, setCustomVariant] = useState('');
+  const [customPrice, setCustomPrice] = useState('');
+  const [customQty, setCustomQty] = useState('1');
+  const [customUnit, setCustomUnit] = useState('Piece');
+  const [customSaveToCatalog, setCustomSaveToCatalog] = useState(true);
+  const [customSaving, setCustomSaving] = useState(false);
 
   const [cart, setCart] = useState<CartLineInput[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
@@ -146,7 +155,6 @@ export function POSView({
       products
         .filter((p) => !p.isDeleted)
         .filter((p) => {
-          if (selectedCategory !== 'ALL' && p.category !== selectedCategory) return false;
           if (!search.trim()) return true;
           const q = search.toLowerCase().trim();
           return (
@@ -156,7 +164,7 @@ export function POSView({
             (p.barcode || '').toLowerCase().includes(q)
           );
         }),
-    [products, search, selectedCategory],
+    [products, search],
   );
 
   const totalPieces = useMemo(
@@ -285,37 +293,107 @@ export function POSView({
     }
   };
 
-  const handleBarcodeMatch = (code: string): { matched: boolean; label: string } => {
-    const q = code.trim().toLowerCase();
-    const found = products.find(
-      (p) =>
-        !p.isDeleted &&
-        ((p.barcode || '').trim().toLowerCase() === q ||
-          p.productCode.trim().toLowerCase() === q),
-    );
-    if (found) {
-      const variants = parseVariantsSummary(found.variantsSummary);
-      const chosenVariant = variants.length > 0 ? variants[0] : undefined;
-      addProductToCart(found, chosenVariant);
-      const displayLabel = `${resolveProductName(found, products, lang)}${
-        chosenVariant ? ` (${translateVariant(chosenVariant.label, lang)})` : ''
-      }`;
+  const openCustomProductModal = () => {
+    setCustomName('');
+    setCustomNameTe('');
+    setCustomVariant('');
+    setCustomPrice('');
+    setCustomQty('1');
+    setCustomUnit('Piece');
+    setCustomSaveToCatalog(true);
+    setCustomModalOpen(true);
+  };
+
+  const handleAddCustomProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = customName.trim();
+    const unitPrice = Number(customPrice);
+    const qty = Math.max(1, Number(customQty || 1));
+    const cleanVariant = customVariant.trim();
+    const cleanUnit = customUnit.trim() || 'Piece';
+    const cleanNameTe = customNameTe.trim() || translateProductNameToTelugu(cleanName);
+
+    if (!cleanName) {
       pushToast({
-        type: 'success',
-        title: `${tr(lang, 'Added to cart:', 'కార్ట్‌కు జోడించబడింది:')} ${displayLabel}`,
+        type: 'error',
+        title: tr(lang, 'Enter product name', 'వస్తువు పేరు నమోదు చేయండి'),
       });
-      return { matched: true, label: displayLabel };
+      return;
     }
-    setSearch(code);
-    pushToast({
-      type: 'info',
-      title: tr(lang, `No exact barcode match for "${code}"`, `"${code}" కోసం బార్‌కోడ్ కనుగొనబడలేదు`),
-      message: tr(lang, 'Filtered catalog by scanned text.', 'స్కాన్ చేసిన టెక్స్ట్ ద్వారా వెతికింది.'),
-    });
-    return {
-      matched: false,
-      label: tr(lang, `Not found: ${code}`, `కనుగొనబడలేదు: ${code}`),
-    };
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+      pushToast({
+        type: 'error',
+        title: tr(lang, 'Enter a valid price', 'సరైన ధర నమోదు చేయండి'),
+      });
+      return;
+    }
+
+    setCustomSaving(true);
+    try {
+      let productId = `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      let productCode = 'CUSTOM';
+
+      if (customSaveToCatalog) {
+        let maxNum = 0;
+        for (const p of products) {
+          const m = (p.productCode || '').match(/(\d+)$/);
+          if (m) {
+            const n = Number(m[1]);
+            if (Number.isFinite(n) && n > maxNum) maxNum = n;
+          }
+        }
+        productCode = `UCW-${String(maxNum + 1).padStart(3, '0')}`;
+        productId = `prod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+        await upsertProduct({
+          id: productId,
+          productCode,
+          name: cleanName,
+          nameTe: cleanNameTe,
+          category: 'Cement',
+          barcode: '',
+          purchasePrice: 0,
+          sellingPrice: unitPrice,
+          stock: Math.max(qty, 20),
+          lowStockThreshold: 0,
+          taxRate: 0,
+          unit: cleanUnit,
+          variantsSummary: cleanVariant ? `${cleanVariant}|${unitPrice}` : '',
+          imageUrl: '',
+          description: '',
+        });
+      }
+
+      setCart((prev) => [
+        ...prev,
+        {
+          productId,
+          productCode,
+          productName: cleanName,
+          variantLabel: cleanVariant,
+          quantity: qty,
+          fixedUnitPrice: unitPrice,
+          unitPrice,
+          discount: 0,
+          taxRate: 0,
+        },
+      ]);
+
+      const displayLabel = `${lang === 'te' && cleanNameTe ? cleanNameTe : cleanName}${
+        cleanVariant ? ` (${cleanVariant})` : ''
+      }`;
+      setAddedBanner({ label: displayLabel, qty });
+      if (addedBannerTimerRef.current) {
+        window.clearTimeout(addedBannerTimerRef.current);
+      }
+      addedBannerTimerRef.current = window.setTimeout(() => {
+        setAddedBanner(null);
+      }, 3200);
+
+      setCustomModalOpen(false);
+    } finally {
+      setCustomSaving(false);
+    }
   };
 
   const handleSelectCustomer = (custId: string) => {
@@ -440,7 +518,7 @@ export function POSView({
           mobileStep === 'cart' ? 'hidden lg:block' : 'block'
         }`}
       >
-        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs space-y-3">
+        <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs">
           <div className="flex flex-wrap gap-2">
             <div className="relative flex-1 min-w-[200px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -450,48 +528,20 @@ export function POSView({
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={tr(
                   lang,
-                  'Search cement product, Telugu name, SKU, or barcode...',
-                  'సిమెంట్ వస్తువు పేరు, కోడ్ లేదా బార్‌కోడ్ ద్వారా వెతకండి...',
+                  'Search product by name, Telugu name, or code...',
+                  'వస్తువు పేరు లేదా కోడ్ ద్వారా వెతకండి...',
                 )}
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
               />
             </div>
             <button
               type="button"
-              onClick={() => setScannerOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-semibold hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap shrink-0"
+              onClick={openCustomProductModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
             >
-              <Camera className="w-4 h-4" />
-              {tr(lang, 'Scan Barcode', 'బార్‌కోడ్ స్కాన్')}
+              <PackagePlus className="w-4 h-4" />
+              {tr(lang, 'Custom Product', 'కస్టమ్ వస్తువు')}
             </button>
-          </div>
-
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            <button
-              type="button"
-              onClick={() => setSelectedCategory('ALL')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedCategory === 'ALL'
-                  ? 'bg-[#1D4ED8] text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {tr(lang, 'All Items', 'అన్ని వస్తువులు')} ({products.filter((p) => !p.isDeleted).length})
-            </button>
-            {categories.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategory(cat.name)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                  selectedCategory === cat.name
-                    ? 'bg-[#1D4ED8] text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {resolveCategoryName(cat.name, categories, lang)}
-              </button>
-            ))}
           </div>
         </div>
 
@@ -582,9 +632,19 @@ export function POSView({
             <ArrowLeft className="w-3.5 h-3.5" />
             {tr(lang, 'Select Products', 'వస్తువులు ఎంచుకోండి')}
           </button>
-          <span className="text-xs font-extrabold font-mono-num text-amber-800 dark:text-amber-300">
-            {totalPieces} {tr(lang, 'items', 'వస్తువులు')} · {formatCurrency(totals.grandTotal)}
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openCustomProductModal}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-[11px] font-bold cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {tr(lang, 'Custom', 'కస్టమ్')}
+            </button>
+            <span className="text-xs font-extrabold font-mono-num text-amber-800 dark:text-amber-300">
+              {totalPieces} · {formatCurrency(totals.grandTotal)}
+            </span>
+          </div>
         </div>
 
         {/* Desktop Cart Header */}
@@ -600,12 +660,12 @@ export function POSView({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setScannerOpen(true)}
+              onClick={openCustomProductModal}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0A2240]/10 dark:bg-cyan-500/15 text-[#0A2240] dark:text-cyan-300 text-[11px] font-bold hover:bg-[#0A2240]/20 cursor-pointer"
-              title={tr(lang, 'Scan Product Barcode with Camera', 'కెమెరాతో వస్తువు బార్‌కోడ్ స్కాన్')}
+              title={tr(lang, 'Add Custom Product', 'కస్టమ్ వస్తువు జోడించు')}
             >
-              <Camera className="w-3.5 h-3.5" />
-              {tr(lang, 'Scan', 'స్కాన్')}
+              <PackagePlus className="w-3.5 h-3.5" />
+              {tr(lang, 'Custom', 'కస్టమ్')}
             </button>
             {editingBill && (
               <button
@@ -752,7 +812,7 @@ export function POSView({
                       <SafeImage
                         src={thumbUrl}
                         alt={itemTitle}
-                        className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100"
+                        className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100 dark:bg-slate-800"
                       />
                       <div className="min-w-0">
                         <p className="text-xs sm:text-sm font-bold text-[#0A2240] dark:text-white truncate">
@@ -1234,7 +1294,7 @@ export function POSView({
       {/* Variant Picker Modal */}
       {variantModalProduct && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
+          <div className="max-w-sm w-full max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <h4 className="font-bold text-slate-900 dark:text-white font-display">
                 {tr(lang, 'Select Size / Variant', 'సైజు / రకం ఎంచుకోండి')}
@@ -1272,13 +1332,167 @@ export function POSView({
         </div>
       )}
 
-      <BarcodeScannerModal
-        open={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        onScan={handleBarcodeMatch}
-        continuous
-        title={tr(lang, 'POS Camera Barcode Scanner', 'POS కెమెరా బార్‌కోడ్ స్కానర్')}
-      />
+      {/* Add Custom Product Modal (adds to bill and optionally directly to Products catalog) */}
+      {customModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAddCustomProduct}
+            className="max-w-md w-full max-h-[92vh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 border border-[#EAE2D7] dark:border-slate-800 shadow-2xl"
+          >
+            <div className="bg-[#0A2240] text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <PackagePlus className="w-4 h-4 text-amber-300" />
+                <h4 className="font-bold text-sm sm:text-base font-display">
+                  {tr(lang, 'Add Custom Product', 'కస్టమ్ వస్తువు జోడించండి')}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs sm:text-sm">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  {tr(lang, 'Product Name (English) *', 'వస్తువు పేరు (ఇంగ్లీష్) *')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                  placeholder={tr(lang, 'e.g., Cement Pillar, Goalm, Custom Slab', 'ఉదా: సిమెంట్ పిల్లర్, గోళం')}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                    {tr(lang, 'Telugu Name (Optional)', 'తెలుగు పేరు (ఐచ్ఛికం)')}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setCustomNameTe(translateProductNameToTelugu(customName))}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#9A4E1C] dark:text-amber-400 hover:underline cursor-pointer"
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    {tr(lang, 'Auto-Translate', 'ఆటో-అనువాదం')}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={customNameTe}
+                  onChange={(e) => setCustomNameTe(e.target.value)}
+                  placeholder={tr(lang, 'తెలుగు పేరు', 'తెలుగు పేరు')}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  {tr(lang, 'Size / Variant (Optional)', 'సైజు / రకం (ఐచ్ఛికం)')}
+                </label>
+                <input
+                  type="text"
+                  value={customVariant}
+                  onChange={(e) => setCustomVariant(e.target.value)}
+                  placeholder={tr(lang, 'e.g., 3 x 1, Big, Standard', 'ఉదా: 3 x 1, పెద్దది')}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {tr(lang, 'Price (₹) *', 'ధర (₹) *')}
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    step="any"
+                    value={customPrice}
+                    onChange={(e) => setCustomPrice(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-3 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-mono-num font-bold text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {tr(lang, 'Qty *', 'సంఖ్య *')}
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    value={customQty}
+                    onChange={(e) => setCustomQty(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-mono-num font-bold text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {tr(lang, 'Unit', 'యూనిట్')}
+                  </label>
+                  <input
+                    type="text"
+                    value={customUnit}
+                    onChange={(e) => setCustomUnit(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={customSaveToCatalog}
+                  onChange={(e) => setCustomSaveToCatalog(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 accent-[#0A2240] rounded cursor-pointer"
+                />
+                <div className="text-xs leading-snug">
+                  <p className="font-bold text-emerald-900 dark:text-emerald-200">
+                    {tr(lang, 'Also save directly to Products list', 'వస్తువుల జాబితా (Products) లో కూడా నేరుగా సేవ్ చేయండి')}
+                  </p>
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                    {tr(
+                      lang,
+                      'Adds this product to your catalog immediately for future bills.',
+                      'తదుపరి బిల్లుల కోసం ఈ వస్తువు వెంటనే ప్రోడక్ట్స్‌లో సేవ్ అవుతుంది.',
+                    )}
+                  </p>
+                </div>
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCustomModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  {tr(lang, 'Cancel', 'రద్దు చేయి')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={customSaving}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
+                >
+                  {customSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                  {customSaveToCatalog
+                    ? tr(lang, 'Add to Bill & Products', 'బిల్ & ప్రోడక్ట్స్‌లో జోడించు')
+                    : tr(lang, 'Add to Bill', 'బిల్‌లో జోడించు')}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Top-Right Quick "Added to Cart -> View Cart" Toast */}
       <AnimatePresence>

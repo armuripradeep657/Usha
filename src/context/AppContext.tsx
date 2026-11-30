@@ -8,11 +8,16 @@ import React, {
   useState,
 } from 'react';
 import {
+  EmailAuthProvider,
+  createUserWithEmailAndPassword,
   getRedirectResult,
+  linkWithCredential,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updatePassword,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
@@ -32,7 +37,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, testConnection } from '../firebase';
+import {
+  auth,
+  createSecondaryAuth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  testConnection,
+} from '../firebase';
 import {
   APP_LOGO_URL,
   BOOT_ADMIN_EMAIL,
@@ -154,12 +166,16 @@ interface AppContextValue {
   theme: 'light' | 'dark';
   catalogLanguage: 'en' | 'te';
   toasts: ToastItem[];
+  setTheme: (next: 'light' | 'dark') => void;
   toggleTheme: () => void;
   toggleCatalogLanguage: () => void;
   setCatalogLanguage: (lang: 'en' | 'te') => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
   loginWithGoogle: () => Promise<void>;
+  loginWithPassword: (identifier: string, password: string) => Promise<void>;
+  linkGoogleAccountToPassword: (input: { username: string; password: string }) => Promise<void>;
+  setOwnUsernameAndPassword: (input: { username: string; password?: string }) => Promise<void>;
   logout: () => Promise<void>;
   lockWithMpin: () => void;
   unlockWithMpin: (pin: string) => Promise<boolean>;
@@ -251,6 +267,17 @@ interface AppContextValue {
     canViewReports: boolean;
     canManageProducts: boolean;
   }) => Promise<void>;
+  createStaffWithPassword: (input: {
+    username: string;
+    password: string;
+    displayName: string;
+    role: UserRole;
+    phoneNumber?: string;
+    canEditBills: boolean;
+    canCancelBills: boolean;
+    canViewReports: boolean;
+    canManageProducts: boolean;
+  }) => Promise<{ username: string; authEmail: string }>;
   revokeInvite: (inviteId: string) => Promise<void>;
   updateStaffAccount: (
     uid: string,
@@ -259,6 +286,8 @@ interface AppContextValue {
   revokeDeviceSession: (deviceId: string, revoke: boolean) => Promise<void>;
   markNotificationRead: (id: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
+  deleteNotification: (id: string) => Promise<void>;
+  clearReadNotifications: () => Promise<void>;
   submitApprovalRequest: (input: {
     requestType: 'profile_update' | 'bill_edit';
     billId?: string;
@@ -374,7 +403,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isMpinLocked, setIsMpinLocked] = useState(false);
   const [fatalFirestoreError, setFatalFirestoreError] = useState<Error | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+  const [theme, setThemeState] = useState<'light' | 'dark'>(() => {
     try {
       return localStorage.getItem('ucw_theme') === 'dark' ? 'dark' : 'light';
     } catch {
@@ -412,22 +441,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const toggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === 'dark' ? 'light' : 'dark';
-      try {
-        localStorage.setItem('ucw_theme', next);
-      } catch {
-        // ignore storage errors
-      }
-      if (next === 'dark') {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
-      return next;
-    });
+  const applyTheme = useCallback((next: 'light' | 'dark') => {
+    setThemeState(next);
+    try {
+      localStorage.setItem('ucw_theme', next);
+    } catch {
+      // ignore storage errors
+    }
+    if (next === 'dark') {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', next === 'dark' ? '#020617' : '#0A2240');
+    }
   }, []);
+
+  const toggleTheme = useCallback(() => {
+    applyTheme(theme === 'dark' ? 'light' : 'dark');
+  }, [applyTheme, theme]);
 
   const applyCatalogLanguage = useCallback(
     (next: 'en' | 'te') => {
@@ -462,6 +496,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (theme === 'dark') document.documentElement.classList.add('dark');
     else document.documentElement.classList.remove('dark');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#020617' : '#0A2240');
+    }
   }, [theme]);
 
   const captureSnapshotError = useCallback((err: unknown, op: OperationType, path: string) => {
@@ -1236,6 +1274,379 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       throw err;
     }
   }, [pushToast]);
+
+  const normalizeUsername = (raw: string): string =>
+    raw.trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '');
+
+  const isValidUsername = (u: string): boolean => /^[a-z0-9._-]{3,40}$/.test(u);
+
+  const loginWithPassword = useCallback(
+    async (identifier: string, password: string) => {
+      setAuthError(null);
+      setAccessDeniedReason(null);
+      const l = langRef.current;
+      const rawId = identifier.trim();
+      if (!rawId || !password) {
+        const msg = tr(
+          l,
+          'Please enter both username and password.',
+          'దయచేసి యూజర్‌నేమ్ మరియు పాస్‌వర్డ్ రెండింటినీ నమోదు చేయండి.',
+        );
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+
+      let resolvedEmail = rawId.toLowerCase();
+      if (!resolvedEmail.includes('@')) {
+        const cleanUname = normalizeUsername(rawId);
+        if (!isValidUsername(cleanUname)) {
+          const msg = tr(
+            l,
+            'Invalid username format. Use 3–40 letters, numbers, dots, underscores, or hyphens.',
+            'సరైన యూజర్‌నేమ్ నమోదు చేయండి (3–40 అక్షరాలు లేదా అంకెలు).',
+          );
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+        try {
+          const idxSnap = await getDoc(doc(db, 'usernameIndex', cleanUname));
+          if (idxSnap.exists()) {
+            const idxData = idxSnap.data() as { authEmail?: string; active?: boolean };
+            if (idxData.active === false) {
+              const msg = tr(
+                l,
+                'This account has been disabled by the administrator.',
+                'ఈ ఖాతాను అడ్మినిస్ట్రేటర్ నిలిపివేశారు.',
+              );
+              setAuthError(msg);
+              throw new Error(msg);
+            }
+            resolvedEmail = (idxData.authEmail || `${cleanUname}@ucw.app`).toLowerCase();
+          } else {
+            resolvedEmail = `${cleanUname}@ucw.app`;
+          }
+        } catch (lookupErr) {
+          // If lookup failed for non-auth reason (e.g. inactive/not found), try default domain
+          if (lookupErr instanceof Error && lookupErr.message.includes('disabled')) {
+            throw lookupErr;
+          }
+          resolvedEmail = `${cleanUname}@ucw.app`;
+        }
+      }
+
+      try {
+        await signInWithEmailAndPassword(auth, resolvedEmail, password);
+        pushToast({
+          type: 'success',
+          title: tr(l, 'Signed in successfully', 'విజయవంతంగా సైన్ ఇన్ అయ్యారు'),
+        });
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        let friendly = tr(
+          l,
+          'Invalid username or password. Please check and try again.',
+          'తప్పు యూజర్‌నేమ్ లేదా పాస్‌వర్డ్. దయచేసి సరిచూసి మళ్ళీ ప్రయత్నించండి.',
+        );
+        if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
+          friendly = tr(
+            l,
+            'Email/Password login is not enabled yet in Firebase Console. Enable "Email/Password" under Authentication → Sign-in method in Firebase Console.',
+            'ఫైర్‌బేస్ కన్సోల్‌లో Email/Password లాగిన్ ఇంకా ఆన్ చేయబడలేదు. Firebase Console → Authentication → Sign-in method లో Email/Password ను ఆన్ చేయండి.',
+          );
+        } else if (code === 'auth/too-many-requests') {
+          friendly = tr(
+            l,
+            'Too many failed login attempts. Please wait a minute and try again.',
+            'ఎక్కువసార్లు తప్పు ప్రయత్నాలు జరిగాయి. దయచేసి ఒక నిమిషం తర్వాత మళ్ళీ ప్రయత్నించండి.',
+          );
+        } else if (code === 'auth/network-request-failed') {
+          friendly = tr(
+            l,
+            'Network error. Please check your internet connection and retry.',
+            'నెట్‌వర్క్ లోపం. మీ ఇంటర్నెట్ కనెక్షన్ తనిఖీ చేసి మళ్ళీ ప్రయత్నించండి.',
+          );
+        } else if (code === 'auth/user-disabled') {
+          friendly = tr(
+            l,
+            'This account has been disabled by the administrator.',
+            'ఈ ఖాతాను అడ్మినిస్ట్రేటర్ నిలిపివేశారు.',
+          );
+        }
+        setAuthError(friendly);
+        pushToast({
+          type: 'error',
+          title: tr(l, 'Sign-In Failed', 'సైన్-ఇన్ విఫలమైంది'),
+          message: friendly,
+        });
+        throw err;
+      }
+    },
+    [pushToast],
+  );
+
+  const setOwnUsernameAndPassword = useCallback(
+    async (input: { username: string; password?: string }) => {
+      const l = langRef.current;
+      const current = auth.currentUser;
+      if (!current || !userAccount) {
+        throw new Error(tr(l, 'Please sign in first.', 'దయచేసి ముందుగా సైన్ ఇన్ చేయండి.'));
+      }
+      const cleanUname = normalizeUsername(input.username);
+      if (!isValidUsername(cleanUname)) {
+        const msg = tr(
+          l,
+          'Username must be 3–40 characters using lowercase letters, numbers, dots, underscores, or hyphens.',
+          'యూజర్‌నేమ్ 3–40 అక్షరాలు (a-z, 0-9, ., _, -) కలిగి ఉండాలి.',
+        );
+        pushToast({ type: 'error', title: msg });
+        throw new Error(msg);
+      }
+
+      const hasPasswordProvider = current.providerData.some((p) => p.providerId === 'password');
+      const cleanPassword = (input.password || '').trim();
+      if (!hasPasswordProvider && cleanPassword.length < 6) {
+        const msg = tr(
+          l,
+          'Password must be at least 6 characters.',
+          'పాస్‌వర్డ్ కనీసం 6 అక్షరాలు ఉండాలి.',
+        );
+        pushToast({ type: 'error', title: msg });
+        throw new Error(msg);
+      }
+      if (cleanPassword.length > 0 && cleanPassword.length < 6) {
+        const msg = tr(
+          l,
+          'Password must be at least 6 characters.',
+          'పాస్‌వర్డ్ కనీసం 6 అక్షరాలు ఉండాలి.',
+        );
+        pushToast({ type: 'error', title: msg });
+        throw new Error(msg);
+      }
+
+      const authEmail = (current.email || `${cleanUname}@ucw.app`).toLowerCase();
+
+      // Check username availability
+      const idxRef = doc(db, 'usernameIndex', cleanUname);
+      try {
+        const existingIdx = await getDoc(idxRef);
+        if (existingIdx.exists() && existingIdx.data().uid !== current.uid) {
+          const msg = tr(
+            l,
+            `Username "@${cleanUname}" is already taken. Choose another one.`,
+            `"@${cleanUname}" యూజర్‌నేమ్ ఇప్పటికే వాడుకలో ఉంది. వేరే పేరు ఎంచుకోండి.`,
+          );
+          pushToast({ type: 'error', title: msg });
+          throw new Error(msg);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('already taken')) throw err;
+        // permission-denied on non-existent doc is normal for non-admin get when doc doesn't exist
+      }
+
+      // Link or update Firebase Auth Email/Password credential
+      if (cleanPassword.length >= 6) {
+        try {
+          if (!hasPasswordProvider) {
+            const cred = EmailAuthProvider.credential(authEmail, cleanPassword);
+            await linkWithCredential(current, cred);
+          } else {
+            await updatePassword(current, cleanPassword);
+          }
+        } catch (err) {
+          const code = (err as { code?: string })?.code || '';
+          if (code === 'auth/provider-already-linked') {
+            await updatePassword(current, cleanPassword);
+          } else {
+            let msg = tr(
+              l,
+              'Could not update password. Please sign out and sign in again, then retry.',
+              'పాస్‌వర్డ్ అప్‌డేట్ కాలేదు. దయచేసి సైన్ అవుట్ చేసి మళ్ళీ సైన్ ఇన్ అయిన తర్వాత ప్రయత్నించండి.',
+            );
+            if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
+              msg = tr(
+                l,
+                'Enable "Email/Password" under Firebase Console → Authentication → Sign-in method first.',
+                'ముందుగా Firebase Console → Authentication → Sign-in method లో Email/Password ను ఆన్ చేయండి.',
+              );
+            } else if (code === 'auth/requires-recent-login') {
+              msg = tr(
+                l,
+                'For security, please sign out and sign in again before changing your password.',
+                'భద్రత కోసం పాస్‌వర్డ్ మార్చడానికి ముందు సైన్ అవుట్ చేసి మళ్ళీ సైన్ ఇన్ చేయండి.',
+              );
+            }
+            pushToast({ type: 'error', title: tr(l, 'Password Update Error', 'పాస్‌వర్డ్ లోపం'), message: msg });
+            throw new Error(msg);
+          }
+        }
+      }
+
+      // Update usernameIndex and userAccount in Firestore
+      const oldUname = userAccount.username ? normalizeUsername(userAccount.username) : '';
+      const bizId = userAccount.businessId || DEFAULT_BUSINESS_ID;
+
+      const idxSnap2 = await getDoc(idxRef).catch(() => null);
+      if (idxSnap2 && idxSnap2.exists()) {
+        await updateDoc(idxRef, {
+          username: cleanUname,
+          authEmail,
+          uid: current.uid,
+          businessId: bizId,
+          active: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(idxRef, {
+          username: cleanUname,
+          authEmail,
+          uid: current.uid,
+          businessId: bizId,
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (oldUname && oldUname !== cleanUname) {
+        await deleteDoc(doc(db, 'usernameIndex', oldUname)).catch(() => undefined);
+      }
+
+      await updateDoc(doc(db, 'users', current.uid), {
+        username: cleanUname,
+        authEmail,
+        passwordEnabled: true,
+        ...(cleanPassword.length >= 6 ? { passwordUpdatedAt: serverTimestamp() } : {}),
+        updatedAt: serverTimestamp(),
+      });
+
+      pushToast({
+        type: 'success',
+        title: tr(
+          l,
+          `Username "@${cleanUname}" & password login saved`,
+          `"@${cleanUname}" యూజర్‌నేమ్ & పాస్‌వర్డ్ లాగిన్ సేవ్ అయింది`,
+        ),
+      });
+    },
+    [pushToast, userAccount],
+  );
+
+  const linkGoogleAccountToPassword = useCallback(
+    async (input: { username: string; password: string }) => {
+      setAuthError(null);
+      setAccessDeniedReason(null);
+      const l = langRef.current;
+      const cleanUname = normalizeUsername(input.username);
+      const cleanPassword = input.password.trim();
+
+      if (!isValidUsername(cleanUname)) {
+        const msg = tr(
+          l,
+          'Username must be 3–40 characters (lowercase letters, numbers, dots, underscores, hyphens).',
+          'యూజర్‌నేమ్ 3–40 అక్షరాలు (a-z, 0-9, ., _, -) కలిగి ఉండాలి.',
+        );
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      if (cleanPassword.length < 6) {
+        const msg = tr(
+          l,
+          'Password must be at least 6 characters.',
+          'పాస్‌వర్డ్ కనీసం 6 అక్షరాలు ఉండాలి.',
+        );
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+
+      // Verify ownership once via Google popup, then attach Email/Password credential permanently
+      const res = await signInWithPopup(auth, googleProvider);
+      const fbUser = res.user;
+      const authEmail = (fbUser.email || '').toLowerCase();
+      if (!authEmail) {
+        throw new Error(tr(l, 'Could not read account email.', 'ఖాతా ఇమెయిల్ పొందలేకపోయాము.'));
+      }
+
+      const hasPasswordProvider = fbUser.providerData.some((p) => p.providerId === 'password');
+      try {
+        if (!hasPasswordProvider) {
+          const cred = EmailAuthProvider.credential(authEmail, cleanPassword);
+          await linkWithCredential(fbUser, cred);
+        } else {
+          await updatePassword(fbUser, cleanPassword);
+        }
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'auth/provider-already-linked') {
+          await updatePassword(fbUser, cleanPassword);
+        } else {
+          let friendly = err instanceof Error ? err.message : String(err);
+          if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
+            friendly = tr(
+              l,
+              'Email/Password provider is not enabled yet in Firebase Console. Open Firebase Console → Authentication → Sign-in method and enable "Email/Password".',
+              'ఫైర్‌బేస్ కన్సోల్‌లో Email/Password ఇంకా ఆన్ చేయబడలేదు. Firebase Console → Authentication → Sign-in method లో Email/Password ఆన్ చేయండి.',
+            );
+          }
+          setAuthError(friendly);
+          pushToast({ type: 'error', title: tr(l, 'Setup Failed', 'సెటప్ విఫలమైంది'), message: friendly });
+          throw new Error(friendly);
+        }
+      }
+
+      // Register usernameIndex & update user profile after auth bootstrap settles
+      const bizId = DEFAULT_BUSINESS_ID;
+      const idxRef = doc(db, 'usernameIndex', cleanUname);
+      const idxExisting = await getDoc(idxRef).catch(() => null);
+      if (idxExisting && idxExisting.exists() && idxExisting.data().uid !== fbUser.uid) {
+        const msg = tr(
+          l,
+          `Password was linked, but "@${cleanUname}" is already taken. Sign in with your email and pick another username in My Profile.`,
+          `పాస్‌వర్డ్ లింక్ అయింది, కానీ "@${cleanUname}" ఇప్పటికే వాడుకలో ఉంది. మీ ఇమెయిల్‌తో సైన్ ఇన్ చేసి వేరే యూజర్‌నేమ్ ఎంచుకోండి.`,
+        );
+        pushToast({ type: 'info', title: msg });
+        return;
+      }
+
+      if (idxExisting && idxExisting.exists()) {
+        await updateDoc(idxRef, {
+          username: cleanUname,
+          authEmail,
+          uid: fbUser.uid,
+          businessId: bizId,
+          active: true,
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      } else {
+        await setDoc(idxRef, {
+          username: cleanUname,
+          authEmail,
+          uid: fbUser.uid,
+          businessId: bizId,
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+
+      await updateDoc(doc(db, 'users', fbUser.uid), {
+        username: cleanUname,
+        authEmail,
+        passwordEnabled: true,
+        passwordUpdatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+
+      pushToast({
+        type: 'success',
+        title: tr(
+          l,
+          `Username "@${cleanUname}" & password activated!`,
+          `"@${cleanUname}" యూజర్‌నేమ్ & పాస్‌వర్డ్ యాక్టివేట్ అయ్యాయి!`,
+        ),
+      });
+    },
+    [pushToast],
+  );
 
   const logout = useCallback(async () => {
     const l = langRef.current;
@@ -3817,6 +4228,164 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [authMeta, firebaseUser, isAdmin, pushToast, writeAudit],
   );
 
+  const createStaffWithPassword = useCallback(
+    async (input: {
+      username: string;
+      password: string;
+      displayName: string;
+      role: UserRole;
+      phoneNumber?: string;
+      canEditBills: boolean;
+      canCancelBills: boolean;
+      canViewReports: boolean;
+      canManageProducts: boolean;
+    }): Promise<{ username: string; authEmail: string }> => {
+      const l = langRef.current;
+      if (!isAdmin || !firebaseUser) {
+        throw new Error(tr(l, 'Only administrators can create staff accounts.', 'అడ్మిన్ మాత్రమే సిబ్బంది ఖాతాలను సృష్టించగలరు.'));
+      }
+      const cleanUname = normalizeUsername(input.username);
+      if (!isValidUsername(cleanUname)) {
+        const msg = tr(
+          l,
+          'Username must be 3–40 characters (lowercase letters, numbers, dots, underscores, or hyphens).',
+          'యూజర్‌నేమ్ 3–40 అక్షరాలు (a-z, 0-9, ., _, -) కలిగి ఉండాలి.',
+        );
+        pushToast({ type: 'error', title: msg });
+        throw new Error(msg);
+      }
+      const cleanPassword = input.password.trim();
+      if (cleanPassword.length < 6) {
+        const msg = tr(
+          l,
+          'Password must be at least 6 characters.',
+          'పాస్‌వర్డ్ కనీసం 6 అక్షరాలు ఉండాలి.',
+        );
+        pushToast({ type: 'error', title: msg });
+        throw new Error(msg);
+      }
+      const cleanName = input.displayName.trim().slice(0, 120);
+      if (!cleanName) {
+        const msg = tr(l, 'Staff name is required.', 'సిబ్బంది పేరు అవసరం.');
+        pushToast({ type: 'error', title: msg });
+        throw new Error(msg);
+      }
+
+      const idxRef = doc(db, 'usernameIndex', cleanUname);
+      const existingIdx = await getDoc(idxRef).catch(() => null);
+      if (existingIdx && existingIdx.exists()) {
+        const msg = tr(
+          l,
+          `Username "@${cleanUname}" already exists. Choose a different username.`,
+          `"@${cleanUname}" యూజర్‌నేమ్ ఇప్పటికే ఉంది. వేరే పేరు ఎంచుకోండి.`,
+        );
+        pushToast({ type: 'error', title: msg });
+        throw new Error(msg);
+      }
+
+      const authEmail = `${cleanUname}@ucw.app`;
+      const { secondaryAuth, cleanup } = createSecondaryAuth();
+      let newUid = '';
+      try {
+        const created = await createUserWithEmailAndPassword(secondaryAuth, authEmail, cleanPassword);
+        newUid = created.user.uid;
+        await signOut(secondaryAuth);
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        let msg = err instanceof Error ? err.message : String(err);
+        if (code === 'auth/email-already-in-use') {
+          msg = tr(
+            l,
+            `Username "@${cleanUname}" is already registered. Choose another username.`,
+            `"@${cleanUname}" ఇప్పటికే నమోదు చేయబడింది. వేరే యూజర్‌నేమ్ ఎంచుకోండి.`,
+          );
+        } else if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
+          msg = tr(
+            l,
+            'Email/Password login is disabled in Firebase Console. Enable "Email/Password" under Authentication → Sign-in method first.',
+            'ఫైర్‌బేస్ కన్సోల్‌లో Email/Password ఆఫ్‌లో ఉంది. ముందుగా Authentication → Sign-in method లో ఆన్ చేయండి.',
+          );
+        }
+        pushToast({ type: 'error', title: tr(l, 'Could not create staff account', 'సిబ్బంది ఖాతా సృష్టించలేకపోయాము'), message: msg });
+        throw new Error(msg);
+      } finally {
+        await cleanup();
+      }
+
+      const { bizId, ownerUid, authorizedUids } = authMeta();
+      const updatedAuthUids = Array.from(new Set([...authorizedUids, newUid])).slice(0, 25);
+
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'users', newUid), {
+          uid: newUid,
+          email: authEmail,
+          authEmail,
+          username: cleanUname,
+          displayName: cleanName,
+          role: input.role,
+          status: 'active',
+          businessId: bizId,
+          ownerUid,
+          authorizedUids: updatedAuthUids,
+          canEditBills: input.role === 'admin' ? true : input.canEditBills,
+          canCancelBills: input.role === 'admin' ? true : input.canCancelBills,
+          canViewReports: input.role === 'admin' ? true : input.canViewReports,
+          canManageProducts: input.role === 'admin' ? true : input.canManageProducts,
+          phoneNumber: (input.phoneNumber || '').trim().slice(0, 30),
+          passwordEnabled: true,
+          passwordUpdatedAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        batch.set(idxRef, {
+          username: cleanUname,
+          authEmail,
+          uid: newUid,
+          businessId: bizId,
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (input.role === 'admin') {
+          batch.set(doc(db, 'admins', newUid), {
+            uid: newUid,
+            email: authEmail,
+            businessId: bizId,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        batch.update(doc(db, 'businesses', bizId), {
+          authorizedUids: updatedAuthUids,
+          updatedAt: serverTimestamp(),
+        });
+
+        await batch.commit();
+        await writeAudit(
+          'CREATE_STAFF',
+          'user',
+          newUid,
+          `Created ${input.role} account @${cleanUname} (${cleanName})`,
+        );
+        pushToast({
+          type: 'success',
+          title: tr(
+            l,
+            `Account @${cleanUname} created and ready to log in`,
+            `@${cleanUname} ఖాతా సృష్టించబడింది — ఇప్పుడే లాగిన్ అవ్వొచ్చు`,
+          ),
+        });
+        return { username: cleanUname, authEmail };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${newUid}`);
+      }
+    },
+    [authMeta, firebaseUser, isAdmin, pushToast, writeAudit],
+  );
+
   const revokeInvite = useCallback(
     async (inviteId: string) => {
       if (!isAdmin) return;
@@ -3851,6 +4420,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : {}),
           updatedAt: serverTimestamp(),
         });
+
+        // Keep usernameIndex active state synced with user status
+        if (patch.status !== undefined) {
+          const target = staffUsers.find((u) => u.uid === uid);
+          if (target?.username) {
+            const uname = normalizeUsername(target.username);
+            if (isValidUsername(uname)) {
+              await updateDoc(doc(db, 'usernameIndex', uname), {
+                active: patch.status === 'active',
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          }
+        }
+
         await writeAudit('UPDATE_STAFF', 'user', uid, `Updated permissions/status for user ${uid}`);
         pushToast({
           type: 'success',
@@ -3860,7 +4444,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
       }
     },
-    [isAdmin, pushToast, writeAudit],
+    [isAdmin, pushToast, staffUsers, writeAudit],
   );
 
   const revokeDeviceSession = useCallback(
@@ -3901,6 +4485,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, 'notifications/batch');
+    }
+  }, [notifications]);
+
+  const deleteNotification = useCallback(async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'notifications', id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `notifications/${id}`);
+    }
+  }, []);
+
+  const clearReadNotifications = useCallback(async () => {
+    const readItems = notifications.filter((n) => n.isRead);
+    if (!readItems.length) return;
+    try {
+      const batch = writeBatch(db);
+      readItems.forEach((n) => batch.delete(doc(db, 'notifications', n.id)));
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'notifications/clear-read');
     }
   }, [notifications]);
 
@@ -4151,12 +4755,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     theme,
     catalogLanguage,
     toasts,
+    setTheme: applyTheme,
     toggleTheme,
     toggleCatalogLanguage,
     setCatalogLanguage: applyCatalogLanguage,
     pushToast,
     dismissToast,
     loginWithGoogle,
+    loginWithPassword,
+    linkGoogleAccountToPassword,
+    setOwnUsernameAndPassword,
     logout,
     lockWithMpin,
     unlockWithMpin,
@@ -4189,11 +4797,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     updateBusinessSettings,
     updateUpiSettings,
     createStaffInvite,
+    createStaffWithPassword,
     revokeInvite,
     updateStaffAccount,
     revokeDeviceSession,
     markNotificationRead,
     markAllNotificationsRead,
+    deleteNotification,
+    clearReadNotifications,
     submitApprovalRequest,
     decideApprovalRequest,
     sendBillMessage,

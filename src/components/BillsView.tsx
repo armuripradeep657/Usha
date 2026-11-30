@@ -1396,7 +1396,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
       {/* Clean Focused Record Payment Modal */}
       {payModalBill && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE2D7] dark:border-slate-800 shadow-2xl overflow-hidden">
+          <div className="max-w-md w-full max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE2D7] dark:border-slate-800 shadow-2xl">
             <div className="px-5 py-4 border-b border-[#EAE2D7] dark:border-slate-800 flex items-center justify-between gap-3">
               <h3 className="text-base font-bold text-[#0A2240] dark:text-white font-display truncate">
                 {tr(lang, 'Record Payment', 'చెల్లింపు నమోదు')} ·{' '}
@@ -1406,7 +1406,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                 type="button"
                 disabled={actionBusy}
                 onClick={() => setPayModalBill(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1492,7 +1492,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                       setPayNotes('');
                     }
                   }}
-                  className="px-5 py-2.5 rounded-xl bg-[#0A2240] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer shadow-sm"
+                  className="px-5 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 hover:bg-[#1D4ED8] dark:hover:bg-cyan-400 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer shadow-sm"
                 >
                   {actionBusy ? (
                     <>
@@ -1515,7 +1515,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
       {/* Delete Bill Confirmation Modal */}
       {confirmDeleteBill && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
+          <div className="max-w-sm w-full max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
             <div className="space-y-1">
               <h3 className="text-base font-bold text-slate-900 dark:text-white font-display">
                 {tr(lang, 'Delete Bill?', 'బిల్ తొలగించాలా?')}
@@ -1589,7 +1589,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
       {/* Cancel Bill Confirmation Modal */}
       {confirmCancelBill && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-3">
+          <div className="max-w-sm w-full max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-3">
             <h3 className="text-base font-bold text-slate-900 dark:text-white font-display">
               {tr(lang, 'Cancel Bill & Restore Stock?', 'బిల్ రద్దు చేసి స్టాక్ వాపసు చేయాలా?')}
             </h3>

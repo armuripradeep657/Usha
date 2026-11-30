@@ -329,7 +329,7 @@ export function CustomersView({ onOpenBill }: { onOpenBill: (bill: Bill) => void
         <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleSave}
-            className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 shadow-2xl"
+            className="max-w-md w-full max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 shadow-2xl"
           >
             <h4 className="font-bold text-base text-[#0A2240] dark:text-white font-display">
               {editing.id
