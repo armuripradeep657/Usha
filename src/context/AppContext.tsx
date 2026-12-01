@@ -95,6 +95,7 @@ import {
   generatePublicToken,
   getDeviceMetadata,
   maskPhone,
+  sanitizeIdInput,
 } from '../utils/format';
 import { tr } from '../utils/i18n';
 
@@ -320,6 +321,10 @@ interface AppContextValue {
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
+
+function normalizeUserRole(raw: unknown): UserRole {
+  return raw === 'admin' ? 'admin' : 'staff';
+}
 
 function computeBillNumbers(payload: CreateBillPayload) {
   let subtotal = 0;
@@ -677,7 +682,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const userSnap = await getDoc(userRef);
 
         if (userSnap.exists()) {
-          let data = userSnap.data() as UserAccount;
+          const rawData = userSnap.data() as UserAccount;
+          let data: UserAccount = { ...rawData, role: normalizeUserRole(rawData.role) };
           if (isBootOwner) {
             // Ensure co-owner always has full active admin rights, admin doc, and business membership
             await setDoc(doc(db, 'admins', fbUser.uid), {
@@ -930,7 +936,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               uid: fbUser.uid,
               email: emailLower,
               displayName: inv.displayName || fbUser.displayName || 'Staff Member',
-              role: inv.role,
+              role: normalizeUserRole(inv.role),
               status: 'active',
               businessId: inv.businessId,
               ownerUid: inv.ownerUid,
@@ -1030,7 +1036,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         doc(db, 'users', userAccount.uid),
         (snap) => {
           if (snap.exists()) {
-            const updated = snap.data() as UserAccount;
+            const rawUpdated = snap.data() as UserAccount;
+            const updated: UserAccount = {
+              ...rawUpdated,
+              role: normalizeUserRole(rawUpdated.role),
+            };
             setUserAccount(updated);
             if (updated.status !== 'active') {
               setAccessDeniedReason('Your account was disabled by an administrator.');
@@ -1121,14 +1131,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'users'), where('businessId', '==', bizId)),
-          (snap) => setStaffUsers(snap.docs.map((d) => d.data() as UserAccount)),
+          (snap) =>
+            setStaffUsers(
+              snap.docs.map((d) => {
+                const raw = d.data() as UserAccount;
+                return { ...raw, role: normalizeUserRole(raw.role) };
+              }),
+            ),
           (err) => captureSnapshotError(err, OperationType.LIST, 'users'),
         ),
       );
       unsubs.push(
         onSnapshot(
           query(collection(db, 'invites'), where('businessId', '==', bizId)),
-          (snap) => setInvites(snap.docs.map((d) => d.data() as Invite)),
+          (snap) =>
+            setInvites(
+              snap.docs.map((d) => {
+                const raw = d.data() as Invite;
+                return { ...raw, role: normalizeUserRole(raw.role) };
+              }),
+            ),
           (err) => captureSnapshotError(err, OperationType.LIST, 'invites'),
         ),
       );
@@ -1959,14 +1981,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           billNumber = `${prefix}${String(maxNum + 1).padStart(4, '0')}`;
         }
 
+        const safeBillNumber = (billNumber || `${prefix}0001`).trim().slice(0, 60) || 'UCW-0001';
         const itemsSummary = calc.computedLines
           .map((i) => `${i.productName}${i.variantLabel ? ` (${i.variantLabel})` : ''} x${i.quantity}`)
           .join(', ')
           .slice(0, 580);
-        const verificationBarcode = generateVerificationBarcode(billNumber);
+        const verificationBarcode = generateVerificationBarcode(safeBillNumber).slice(0, 64);
 
         // Resolve existing customer ID without blocking the core commit
-        let resolvedCustomerId = payload.customerId || '';
+        let resolvedCustomerId = payload.customerId ? sanitizeIdInput(payload.customerId) : '';
         let shouldCreateCustomer = false;
         if (!resolvedCustomerId && payload.customerName.trim()) {
           const matched = customers.find(
@@ -1982,33 +2005,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        const safeNum = (n: number) => (Number.isFinite(n) && n >= 0 ? Number(n.toFixed(2)) : 0);
+
         const billDoc: Bill = {
           id: billId,
           businessId: bizId,
           ownerUid,
           authorizedUids,
           authorizedEmails,
-          billNumber,
-          customerId: resolvedCustomerId,
+          billNumber: safeBillNumber,
+          customerId: resolvedCustomerId.slice(0, 128),
           customerName: payload.customerName.trim().slice(0, 160) || 'Walk-in Customer',
           customerMobile: (payload.customerMobile || '').trim().slice(0, 30),
           customerAddress: (payload.customerAddress || '').trim().slice(0, 400),
           itemsSummary,
           itemCount: calc.computedLines.length,
-          subtotal: calc.subtotal,
-          discountAmount: calc.discountAmount,
-          taxableAmount: calc.taxableAmount,
+          subtotal: safeNum(calc.subtotal),
+          discountAmount: safeNum(calc.discountAmount),
+          taxableAmount: safeNum(calc.taxableAmount),
           gstType: 'NONE',
           cgstAmount: 0,
           sgstAmount: 0,
           igstAmount: 0,
           totalTax: 0,
-          labourCharge: calc.labourCharge,
-          labourRatePerPiece: Number(payload.labourRatePerPiece || 0),
-          autoCharge: calc.autoCharge,
-          grandTotal: calc.grandTotal,
-          amountPaid: calc.amountPaid,
-          pendingBalance: calc.pendingBalance,
+          labourCharge: safeNum(calc.labourCharge),
+          labourRatePerPiece: safeNum(Number(payload.labourRatePerPiece || 0)),
+          autoCharge: safeNum(calc.autoCharge),
+          grandTotal: safeNum(calc.grandTotal),
+          amountPaid: safeNum(calc.amountPaid),
+          pendingBalance: safeNum(calc.pendingBalance),
           paymentMethod: payload.paymentMethod,
           paymentStatus: calc.paymentStatus,
           billStatus: 'active',
@@ -2016,137 +2041,158 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           publicLinkRevoked: false,
           verificationBarcode,
           createdByUid: firebaseUser.uid,
-          createdByName: (userAccount.displayName || OWNER_NAME).slice(0, 120),
+          createdByName: (userAccount.displayName || OWNER_NAME).trim().slice(0, 120) || OWNER_NAME,
           notes: (payload.notes || '').trim().slice(0, 400),
           isDeleted: false,
         };
 
-        // 1. CORE ATOMIC COMMIT: bill + billItems + publicInvoices + initial payment
-        const coreBatch = writeBatch(db);
-        coreBatch.set(doc(db, 'bills', billId), {
+        // 1A. Commit the primary bill document first so billItems/payments see an existing bill
+        // and never exceed Firestore's 20-call security-rule limit for multi-doc batches.
+        await setDoc(doc(db, 'bills', billId), {
           ...billDoc,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
 
-        const createdBillItems: BillItem[] = [];
-        calc.computedLines.forEach((line) => {
+        // 1B. Commit billItems in compact chunks of 5 per batch
+        const createdBillItems: BillItem[] = calc.computedLines.map((line, index) => {
           const itemId = generateId('bi');
-          const itemRecord: BillItem = {
+          const rawImg = (line.imageUrl || '').trim();
+          const safeImg = rawImg && !rawImg.startsWith('data:') ? rawImg.slice(0, 2000) : '';
+          return {
             id: itemId,
             billId,
             businessId: bizId,
             ownerUid,
             authorizedUids,
             authorizedEmails,
-            productId: line.productId,
-            productCode: (line.productCode || '').slice(0, 40),
-            productName: line.productName.slice(0, 160),
-            variantLabel: (line.variantLabel || '').slice(0, 80),
-            barcode: (line.barcode || '').slice(0, 80),
-            imageUrl: (line.imageUrl || '').slice(0, 2000),
-            quantity: line.quantity,
-            unitPrice: line.unitPrice,
-            discount: line.discount,
-            taxRate: line.taxRate,
-            taxAmount: line.taxAmount,
-            lineTotal: line.lineTotal,
+            productId: sanitizeIdInput(line.productId || `item_${index + 1}`),
+            productCode: (line.productCode || '').trim().slice(0, 40),
+            productName: (line.productName || 'Item').trim().slice(0, 160) || 'Item',
+            variantLabel: (line.variantLabel || '').trim().slice(0, 80),
+            barcode: (line.barcode || '').trim().slice(0, 80),
+            imageUrl: safeImg,
+            quantity: Math.max(0.01, Number.isFinite(line.quantity) ? line.quantity : 1),
+            unitPrice: safeNum(line.unitPrice),
+            discount: safeNum(line.discount),
+            taxRate: safeNum(line.taxRate),
+            taxAmount: safeNum(line.taxAmount),
+            lineTotal: safeNum(line.lineTotal),
             createdByUid: firebaseUser.uid,
           };
-          createdBillItems.push({ ...itemRecord, createdAt: new Date() });
-          coreBatch.set(doc(db, 'billItems', itemId), {
-            ...itemRecord,
-            createdAt: serverTimestamp(),
+        });
+
+        const ITEM_CHUNK_SIZE = 5;
+        for (let i = 0; i < createdBillItems.length; i += ITEM_CHUNK_SIZE) {
+          const chunk = createdBillItems.slice(i, i + ITEM_CHUNK_SIZE);
+          const itemBatch = writeBatch(db);
+          chunk.forEach((itemRecord) => {
+            itemBatch.set(doc(db, 'billItems', itemRecord.id), {
+              ...itemRecord,
+              createdAt: serverTimestamp(),
+            });
           });
-        });
+          await itemBatch.commit();
+        }
 
-        // Public portal snapshot
-        coreBatch.set(doc(db, 'publicInvoices', publicToken), {
-          token: publicToken,
-          billId,
-          businessId: bizId,
-          ownerUid,
-          revoked: false,
-          invoiceNumber: billNumber,
-          issuedAtIso: new Date().toISOString(),
-          businessName: (business?.name || COMPANY_NAME).slice(0, 160),
-          businessPhone: (business?.phone || '').slice(0, 30),
-          businessAddress: (business?.address || '').slice(0, 400),
-          businessGstin: '',
-          businessLogoUrl: APP_LOGO_URL,
-          customerName: billDoc.customerName,
-          customerPhoneMasked: maskPhone(billDoc.customerMobile),
-          customerAddress: (billDoc.customerAddress || '').slice(0, 400),
-          itemsSummary: itemsSummary.slice(0, 1500),
-          itemsJson: JSON.stringify(
-            calc.computedLines.map((l) => ({
-              name: l.productName,
-              variant: l.variantLabel || '',
-              qty: l.quantity,
-              price: l.unitPrice,
-              tax: 0,
-              total: l.lineTotal,
-            })),
-          ).slice(0, 7900),
-          subtotal: calc.subtotal,
-          discountAmount: calc.discountAmount,
-          cgstAmount: 0,
-          sgstAmount: 0,
-          igstAmount: 0,
-          totalTax: 0,
-          labourCharge: calc.labourCharge,
-          labourRatePerPiece: Number(payload.labourRatePerPiece || 0),
-          autoCharge: calc.autoCharge,
-          grandTotal: calc.grandTotal,
-          amountPaid: calc.amountPaid,
-          pendingBalance: calc.pendingBalance,
-          paymentMethod: payload.paymentMethod,
-          paymentStatus: calc.paymentStatus,
-          upiId: (upiSettings?.upiId || '').slice(0, 120),
-          upiName: (upiSettings?.accountHolderName || OWNER_NAME).slice(0, 120),
-          ...(upiSettings?.activeMode === 'uploaded' && upiSettings?.uploadedQrDataUrl
-            ? { upiQrImage: upiSettings.uploadedQrDataUrl.slice(0, 300000) }
-            : {}),
-          verificationBarcode,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        // 1C. Independent writes for public invoice snapshot & initial payment (never hits batch read cap)
+        const parallelCoreWrites: Array<Promise<unknown>> = [
+          setDoc(doc(db, 'publicInvoices', publicToken), {
+            token: publicToken,
+            billId,
+            businessId: bizId,
+            ownerUid,
+            revoked: false,
+            invoiceNumber: safeBillNumber,
+            issuedAtIso: new Date().toISOString(),
+            businessName: (business?.name || COMPANY_NAME).trim().slice(0, 160) || COMPANY_NAME,
+            businessPhone: (business?.phone || '').slice(0, 30),
+            businessAddress: (business?.address || '').slice(0, 400),
+            businessGstin: '',
+            businessLogoUrl: APP_LOGO_URL,
+            customerName: billDoc.customerName,
+            customerPhoneMasked: maskPhone(billDoc.customerMobile).slice(0, 30),
+            customerAddress: (billDoc.customerAddress || '').slice(0, 400),
+            itemsSummary: itemsSummary.slice(0, 1500),
+            itemsJson: JSON.stringify(
+              createdBillItems.map((l) => ({
+                name: l.productName,
+                variant: l.variantLabel || '',
+                qty: l.quantity,
+                price: l.unitPrice,
+                tax: 0,
+                total: l.lineTotal,
+              })),
+            ).slice(0, 7900),
+            subtotal: billDoc.subtotal,
+            discountAmount: billDoc.discountAmount,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            igstAmount: 0,
+            totalTax: 0,
+            labourCharge: billDoc.labourCharge,
+            labourRatePerPiece: billDoc.labourRatePerPiece,
+            autoCharge: billDoc.autoCharge,
+            grandTotal: billDoc.grandTotal,
+            amountPaid: billDoc.amountPaid,
+            pendingBalance: billDoc.pendingBalance,
+            paymentMethod: payload.paymentMethod,
+            paymentStatus: calc.paymentStatus,
+            upiId: (upiSettings?.upiId || '').slice(0, 120),
+            upiName: (upiSettings?.accountHolderName || OWNER_NAME).slice(0, 120),
+            ...(upiSettings?.activeMode === 'uploaded' && upiSettings?.uploadedQrDataUrl
+              ? { upiQrImage: upiSettings.uploadedQrDataUrl.slice(0, 300000) }
+              : {}),
+            verificationBarcode,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch((pubErr) => {
+            console.warn('Public invoice snapshot notice:', pubErr);
+          }),
+        ];
 
-        // Payment record if paid > 0
-        if (calc.amountPaid > 0) {
+        if (billDoc.amountPaid > 0) {
           const payMethod =
             payload.paymentMethod === 'Unpaid' ? 'Cash' : payload.paymentMethod;
           const payId = generateId('pay');
           const refText = (payload.paymentReference || '').trim().slice(0, 120);
-          coreBatch.set(doc(db, 'payments', payId), {
-            id: payId,
-            businessId: bizId,
-            ownerUid,
-            authorizedUids,
-            authorizedEmails,
-            billId,
-            billNumber,
-            customerId: resolvedCustomerId,
-            customerName: billDoc.customerName,
-            amount: calc.amountPaid,
-            method: payMethod,
-            ...(refText ? { referenceId: refText } : {}),
-            status: 'completed',
-            type: 'payment',
-            recordedByUid: firebaseUser.uid,
-            recordedByName: (userAccount.displayName || OWNER_NAME).slice(0, 120),
-            notes: `Initial payment for ${billNumber}`.slice(0, 300),
-            createdAt: serverTimestamp(),
-          });
+          parallelCoreWrites.push(
+            setDoc(doc(db, 'payments', payId), {
+              id: payId,
+              businessId: bizId,
+              ownerUid,
+              authorizedUids,
+              authorizedEmails,
+              billId,
+              billNumber: safeBillNumber,
+              customerId: billDoc.customerId,
+              customerName: billDoc.customerName,
+              amount: billDoc.amountPaid,
+              method: payMethod,
+              ...(refText ? { referenceId: refText } : {}),
+              status: 'completed',
+              type: 'payment',
+              recordedByUid: firebaseUser.uid,
+              recordedByName: billDoc.createdByName,
+              notes: `Initial payment for ${safeBillNumber}`.slice(0, 300),
+              createdAt: serverTimestamp(),
+            }).catch((payErr) => {
+              console.warn('Initial payment record notice:', payErr);
+            }),
+          );
         }
 
-        await coreBatch.commit();
+        await Promise.allSettled(parallelCoreWrites);
 
         const optimisticBill: Bill = { ...billDoc, createdAt: new Date(), updatedAt: new Date() };
+        const optimisticItems: BillItem[] = createdBillItems.map((it) => ({
+          ...it,
+          createdAt: new Date(),
+        }));
         setBills((prev) => (prev.some((b) => b.id === billId) ? prev : [optimisticBill, ...prev]));
         setBillItems((prev) => {
           const existingIds = new Set(prev.map((i) => i.id));
-          const fresh = createdBillItems.filter((i) => !existingIds.has(i.id));
+          const fresh = optimisticItems.filter((i) => !existingIds.has(i.id));
           return fresh.length > 0 ? [...prev, ...fresh] : prev;
         });
 
@@ -4363,6 +4409,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const { bizId, ownerUid, authorizedUids } = authMeta();
       const id = generateId('inv');
       try {
+        const cleanRole = normalizeUserRole(input.role);
         await setDoc(doc(db, 'invites', id), {
           id,
           businessId: bizId,
@@ -4370,7 +4417,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           authorizedUids,
           email: input.email.trim().toLowerCase().slice(0, 160),
           displayName: input.displayName.trim().slice(0, 120),
-          role: input.role,
+          role: cleanRole,
           status: 'pending',
           canEditBills: input.canEditBills,
           canCancelBills: input.canCancelBills,
@@ -4380,7 +4427,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        await writeAudit('CREATE_INVITE', 'invite', id, `Invited ${input.email} (${input.role})`);
+        await writeAudit('CREATE_INVITE', 'invite', id, `Invited ${input.email} (${cleanRole})`);
         pushToast({
           type: 'success',
           title: tr(

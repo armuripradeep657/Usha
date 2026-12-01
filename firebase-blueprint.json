@@ -28,7 +28,7 @@
     },
     "Invite": {
       "title": "Invite",
-      "description": "Email-based staff invitation created by Admin for cashier or co-admin access.",
+      "description": "Email-based staff invitation created by Admin for staff or co-admin access.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -38,7 +38,7 @@
         "email": { "type": "string", "maxLength": 160 },
         "username": { "type": "string", "maxLength": 40 },
         "displayName": { "type": "string", "maxLength": 120 },
-        "role": { "type": "string", "enum": ["admin", "cashier"] },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
         "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
         "canEditBills": { "type": "boolean" },
         "canCancelBills": { "type": "boolean" },
@@ -57,7 +57,7 @@
     },
     "UserAccount": {
       "title": "UserAccount",
-      "description": "Authorized admin or cashier account.",
+      "description": "Authorized admin or staff account.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -65,7 +65,7 @@
         "authEmail": { "type": "string", "maxLength": 160 },
         "username": { "type": "string", "maxLength": 40 },
         "displayName": { "type": "string", "maxLength": 120 },
-        "role": { "type": "string", "enum": ["admin", "cashier"] },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
         "status": { "type": "string", "enum": ["active", "disabled", "revoked"] },
         "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "maxLength": 128 },
@@ -616,7 +616,7 @@
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "Authorized admin and cashier roles and permissions."
+      "description": "Authorized admin and staff roles and permissions."
     },
     "/usernameIndex/{username}": {
       "schema": { "$ref": "#/entities/UsernameIndex" },
@@ -688,7 +688,7 @@
     },
     "/invites/{inviteId}": {
       "schema": { "$ref": "#/entities/Invite" },
-      "description": "Staff invitations for authorized cashier or co-admin access."
+      "description": "Staff invitations for authorized staff or co-admin access."
     },
     "/labourWorks/{workId}": {
       "schema": { "$ref": "#/entities/LabourWork" },

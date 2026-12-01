@@ -182,7 +182,7 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
   const [invEmail, setInvEmail] = useState('');
   const [creatingStaff, setCreatingStaff] = useState(false);
   const [invName, setInvName] = useState('');
-  const [invRole, setInvRole] = useState<UserRole>('cashier');
+  const [invRole, setInvRole] = useState<UserRole>('staff');
   const [invPhone, setInvPhone] = useState('');
   const [invCanEdit, setInvCanEdit] = useState(false);
   const [invCanCancel, setInvCanCancel] = useState(false);
@@ -1673,7 +1673,7 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                 onChange={(e) => setInvRole(e.target.value as UserRole)}
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               >
-                <option value="cashier">{tr(lang, 'Staff (Limited Portal)', 'సిబ్బంది (పరిమిత పోర్టల్)')}</option>
+                <option value="staff">{tr(lang, 'Staff', 'సిబ్బంది')}</option>
                 <option value="admin">{tr(lang, 'Co-Admin (Full Access)', 'సహ-అడ్మిన్ (పూర్తి హక్కులు)')}</option>
               </select>
               <input
@@ -1685,7 +1685,7 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
               />
             </div>
 
-            {invRole === 'cashier' && (
+            {invRole === 'staff' && (
               <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/50 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
                 {tr(
                   lang,

@@ -217,10 +217,8 @@ export function NavigationShell({
                   : userAccount.displayName}
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {isTe
-                  ? translateStatus(userAccount.role, lang)
-                  : userAccount.role.toUpperCase()}{' '}
-                · {userAccount.email}
+                {isAdmin ? tr(lang, 'ADMIN', 'అడ్మిన్') : tr(lang, 'STAFF', 'సిబ్బంది')} ·{' '}
+                {userAccount.email}
               </p>
             </div>
           )}

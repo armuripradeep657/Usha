@@ -93,7 +93,7 @@ export function POSView({
   const [customPrice, setCustomPrice] = useState('');
   const [customQty, setCustomQty] = useState('1');
   const [customUnit, setCustomUnit] = useState('Piece');
-  const [customSaveToCatalog, setCustomSaveToCatalog] = useState(true);
+  const [customSaveToCatalog, setCustomSaveToCatalog] = useState(isAdmin);
   const [customSaving, setCustomSaving] = useState(false);
 
   const [cart, setCart] = useState<CartLineInput[]>([]);
@@ -300,7 +300,7 @@ export function POSView({
     setCustomPrice('');
     setCustomQty('1');
     setCustomUnit('Piece');
-    setCustomSaveToCatalog(true);
+    setCustomSaveToCatalog(isAdmin);
     setCustomModalOpen(true);
   };
 
@@ -333,7 +333,7 @@ export function POSView({
       let productId = `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       let productCode = 'CUSTOM';
 
-      if (customSaveToCatalog) {
+      if (isAdmin && customSaveToCatalog) {
         let maxNum = 0;
         for (const p of products) {
           const m = (p.productCode || '').match(/(\d+)$/);
@@ -1449,26 +1449,28 @@ export function POSView({
                 </div>
               </div>
 
-              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={customSaveToCatalog}
-                  onChange={(e) => setCustomSaveToCatalog(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 accent-[#0A2240] rounded cursor-pointer"
-                />
-                <div className="text-xs leading-snug">
-                  <p className="font-bold text-emerald-900 dark:text-emerald-200">
-                    {tr(lang, 'Also save directly to Products list', 'వస్తువుల జాబితా (Products) లో కూడా నేరుగా సేవ్ చేయండి')}
-                  </p>
-                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                    {tr(
-                      lang,
-                      'Adds this product to your catalog immediately for future bills.',
-                      'తదుపరి బిల్లుల కోసం ఈ వస్తువు వెంటనే ప్రోడక్ట్స్‌లో సేవ్ అవుతుంది.',
-                    )}
-                  </p>
-                </div>
-              </label>
+              {isAdmin && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={customSaveToCatalog}
+                    onChange={(e) => setCustomSaveToCatalog(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#0A2240] rounded cursor-pointer"
+                  />
+                  <div className="text-xs leading-snug">
+                    <p className="font-bold text-emerald-900 dark:text-emerald-200">
+                      {tr(lang, 'Also save directly to Products list', 'వస్తువుల జాబితా (Products) లో కూడా నేరుగా సేవ్ చేయండి')}
+                    </p>
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {tr(
+                        lang,
+                        'Adds this product to your catalog immediately for future bills.',
+                        'తదుపరి బిల్లుల కోసం ఈ వస్తువు వెంటనే ప్రోడక్ట్స్‌లో సేవ్ అవుతుంది.',
+                      )}
+                    </p>
+                  </div>
+                </label>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -1484,7 +1486,7 @@ export function POSView({
                   className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
                 >
                   {customSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                  {customSaveToCatalog
+                  {isAdmin && customSaveToCatalog
                     ? tr(lang, 'Add to Bill & Products', 'బిల్ & ప్రోడక్ట్స్‌లో జోడించు')
                     : tr(lang, 'Add to Bill', 'బిల్‌లో జోడించు')}
                 </button>
@@ -1541,20 +1543,20 @@ export function POSView({
             transition={{ type: 'spring', stiffness: 360, damping: 28 }}
             className="lg:hidden fixed bottom-[4.6rem] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md no-print"
           >
-            <div className="rounded-2xl bg-[#0A2240]/95 dark:bg-slate-800/95 backdrop-blur-md text-white border border-cyan-400/40 shadow-2xl px-4 py-3 flex items-center justify-between gap-3">
+            <div className="rounded-2xl bg-gradient-to-r from-[#2D1418] via-[#4A1C24] to-[#2B1217] backdrop-blur-md text-white border border-[#E7C266]/60 shadow-[0_14px_34px_-6px_rgba(74,28,36,0.58)] px-4 py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center relative shrink-0">
-                  <ShoppingBag className="w-5 h-5 text-cyan-300" />
-                  <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-[#D4AF37] text-slate-950 text-[10px] font-extrabold flex items-center justify-center">
+                <div className="w-10 h-10 rounded-xl bg-[#E7C266]/15 border border-[#E7C266]/45 flex items-center justify-center relative shrink-0">
+                  <ShoppingBag className="w-5 h-5 text-[#F7DC8C]" />
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-[#FFF4D2] text-[#3B131A] ring-2 ring-[#3A161D] text-[10px] font-extrabold flex items-center justify-center">
                     {totalPieces}
                   </span>
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[11px] text-cyan-200 font-semibold truncate">
+                  <p className="text-[11px] text-[#F6D98B] font-semibold truncate">
                     {cart.length} {tr(lang, 'items in bill', 'వస్తువులు కార్ట్‌లో')} · {totalPieces}{' '}
                     {tr(lang, 'pcs', 'పీసులు')}
                   </p>
-                  <p className="text-base font-extrabold font-mono-num text-white">
+                  <p className="text-base font-extrabold font-mono-num text-white tracking-tight">
                     {formatCurrency(totals.grandTotal)}
                   </p>
                 </div>
@@ -1567,7 +1569,7 @@ export function POSView({
                   setHighlightCart(true);
                   window.setTimeout(() => setHighlightCart(false), 1200);
                 }}
-                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-400 text-slate-950 text-xs font-extrabold shadow-md hover:opacity-95 flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#F6D365] via-[#E5B84B] to-[#D49B2A] text-[#2A0F14] text-xs font-extrabold shadow-[0_6px_18px_-3px_rgba(231,194,102,0.55)] hover:brightness-105 active:scale-[0.98] transition flex items-center gap-1.5 shrink-0 cursor-pointer"
               >
                 <span>{tr(lang, 'View Bill', 'బిల్ చూడండి')}</span>
                 <ArrowRight className="w-3.5 h-3.5" />

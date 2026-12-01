@@ -28,30 +28,33 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isBootAdminEmail() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in ['thalluriusha06@gmail.com', 'armuripradeepkumar@gmail.com'];
+    }
+
     function isVerifiedUser() {
       return isSignedIn() && (
         request.auth.token.email_verified == true ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
-        )
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
     function isBootAdmin() {
-      return isSignedIn() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (
-          request.auth.token.email_verified == true &&
-          request.auth.token.email is string &&
-          request.auth.token.email.lower() in ['thalluriusha06@gmail.com', 'armuripradeepkumar@gmail.com']
-        )
+      return isBootAdminEmail() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
     function isAdmin() {
-      return isBootAdmin() || (
+      return isBootAdminEmail() || (
         isVerifiedUser() && (
           exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
           (
@@ -64,10 +67,13 @@ service cloud.firestore {
     }
 
     function isActiveUser(uid) {
-      return isBootAdmin() || (
-        isVerifiedUser() &&
+      return isBootAdminEmail() || (
+        isSignedIn() &&
         exists(/databases/$(database)/documents/users/$(uid)) &&
         get(/databases/$(database)/documents/users/$(uid)).data.status == 'active'
+      ) || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
@@ -97,13 +103,8 @@ service cloud.firestore {
       );
     }
 
-    function businessExists(businessId) {
-      return isValidId(businessId) &&
-        exists(/databases/$(database)/documents/businesses/$(businessId));
-    }
-
     function isSameBusinessActiveUser(targetBusinessId) {
-      return isVerifiedUser() &&
+      return isSignedIn() &&
         isValidId(targetBusinessId) &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
@@ -111,22 +112,16 @@ service cloud.firestore {
     }
 
     function isBusinessMember(businessId) {
-      return isBootAdmin() || (
-        isVerifiedUser() &&
-        businessExists(businessId) &&
-        isActiveUser(request.auth.uid) && (
-          request.auth.uid in get(/databases/$(database)/documents/businesses/$(businessId)).data.authorizedUids ||
-          (
-            'authorizedEmails' in get(/databases/$(database)/documents/businesses/$(businessId)).data &&
-            request.auth.token.email in get(/databases/$(database)/documents/businesses/$(businessId)).data.authorizedEmails
-          ) ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.businessId == businessId
-        )
-      );
+      return isBootAdminEmail() ||
+        isSameBusinessActiveUser(businessId) || (
+          isSignedIn() &&
+          isValidId(businessId) &&
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
     }
 
     function isBusinessAdmin(businessId) {
-      return isBootAdmin() || (
+      return isBootAdminEmail() || (
         isAdmin() &&
         isBusinessMember(businessId)
       );
@@ -168,7 +163,7 @@ service cloud.firestore {
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
         (!('username' in data) || (data.username is string && data.username.size() <= 40)) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
-        data.role in ['admin', 'cashier'] &&
+        data.role in ['admin', 'staff', 'cashier'] &&
         data.status in ['pending', 'accepted', 'revoked'] &&
         (!('canEditBills' in data) || data.canEditBills is bool) &&
         (!('canCancelBills' in data) || data.canCancelBills is bool) &&
@@ -192,7 +187,7 @@ service cloud.firestore {
         (!('authEmail' in data) || (data.authEmail is string && data.authEmail.size() <= 160)) &&
         (!('username' in data) || (data.username is string && data.username.size() <= 40)) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
-        data.role in ['admin', 'cashier'] &&
+        data.role in ['admin', 'staff', 'cashier'] &&
         data.status in ['active', 'disabled', 'revoked'] &&
         isValidId(data.businessId) &&
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
@@ -744,7 +739,7 @@ service cloud.firestore {
           (
             isBusinessMember(businessId) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['nextBillNumber', 'updatedAt']) &&
-            incoming().nextBillNumber >= existing().nextBillNumber
+            (!('nextBillNumber' in existing()) || incoming().nextBillNumber >= existing().nextBillNumber)
           )
         );
       allow delete: if false;
@@ -760,6 +755,7 @@ service cloud.firestore {
       allow create: if isValidId(inviteId) &&
         isAdmin() &&
         isValidInvite(incoming()) &&
+        incoming().role in ['admin', 'staff'] &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(inviteId) &&
@@ -849,7 +845,13 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/invites/$(incoming().inviteId)) &&
             get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == request.auth.token.email &&
             get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'pending' &&
-            incoming().role == get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role &&
+            (
+              incoming().role == get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role ||
+              (
+                incoming().role == 'staff' &&
+                get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role == 'cashier'
+              )
+            ) &&
             incoming().businessId == get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.businessId &&
             incoming().status == 'active'
           )

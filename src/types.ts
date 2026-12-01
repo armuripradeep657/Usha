@@ -34,7 +34,7 @@ export type GstType = 'NONE' | 'CGST_SGST' | 'IGST';
 export type PaymentMethod = 'Cash' | 'UPI' | 'Bank Transfer' | 'Other' | 'Unpaid';
 export type PaymentStatus = 'paid' | 'partial' | 'pending' | 'cancelled' | 'refunded';
 export type BillStatus = 'active' | 'cancelled' | 'refunded';
-export type UserRole = 'admin' | 'cashier';
+export type UserRole = 'admin' | 'staff';
 
 export interface Business {
   id: string;

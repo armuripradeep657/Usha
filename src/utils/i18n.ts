@@ -186,7 +186,12 @@ export function translatePaymentMethod(method: string | undefined | null, lang: 
 
 export function translateStatus(status: string | undefined | null, lang: AppLang): string {
   const clean = (status || '').trim();
-  if (lang !== 'te') return clean;
+  const lower = clean.toLowerCase();
+  if (lang !== 'te') {
+    if (lower === 'cashier' || lower === 'staff') return 'Staff';
+    if (lower === 'admin') return 'Admin';
+    return clean;
+  }
   const map: Record<string, string> = {
     paid: 'చెల్లించబడింది',
     partial: 'పాక్షికం',
@@ -207,11 +212,12 @@ export function translateStatus(status: string | undefined | null, lang: AppLang
     adjustment: 'సవరణ',
     return: 'వాపసు',
     admin: 'అడ్మిన్',
-    cashier: 'క్యాషియర్',
+    staff: 'సిబ్బంది',
+    cashier: 'సిబ్బంది',
     disabled: 'నిలిపివేయబడింది',
     accepted: 'ఆమోదించబడింది',
     income: 'ఆదాయం',
     expense: 'ఖర్చు',
   };
-  return map[clean.toLowerCase()] || clean;
+  return map[lower] || clean;
 }
