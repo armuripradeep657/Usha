@@ -135,19 +135,27 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
     [bills, selectedBillId],
   );
 
+  const effectiveCategoryTab: HistoryCategoryTab = isAdmin ? categoryTab : 'bills';
+  const effectiveOwnershipFilter: OwnershipFilter = isAdmin ? ownershipFilter : 'mine';
+  const effectiveLifecycleTab: BillLifecycleTab = isAdmin ? lifecycleTab : 'active';
+
   const filteredBills = useMemo(() => {
     return bills.filter((b) => {
-      if (lifecycleTab === 'trash') {
+      if (!isAdmin && userAccount?.uid && b.createdByUid !== userAccount.uid) {
+        return false;
+      }
+
+      if (effectiveLifecycleTab === 'trash') {
         if (!b.isDeleted) return false;
-      } else if (lifecycleTab === 'cancelled') {
+      } else if (effectiveLifecycleTab === 'cancelled') {
         if (b.isDeleted || b.billStatus === 'active') return false;
       } else {
         if (b.isDeleted || b.billStatus !== 'active') return false;
       }
 
-      if (ownershipFilter === 'mine' && userAccount?.uid) {
+      if (effectiveOwnershipFilter === 'mine' && userAccount?.uid) {
         if (b.createdByUid !== userAccount.uid) return false;
-      } else if (ownershipFilter === 'staff' && userAccount?.uid) {
+      } else if (effectiveOwnershipFilter === 'staff' && userAccount?.uid) {
         if (b.createdByUid === userAccount.uid) return false;
       }
 
@@ -164,7 +172,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
         (b.createdByName || '').toLowerCase().includes(q)
       );
     });
-  }, [bills, lifecycleTab, ownershipFilter, search, statusFilter, userAccount?.uid]);
+  }, [bills, effectiveLifecycleTab, effectiveOwnershipFilter, isAdmin, search, statusFilter, userAccount?.uid]);
 
   const filteredLabour = useMemo(() => {
     if (!search.trim()) return labourWorks;
@@ -266,41 +274,13 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
   };
 
   const handleEditAction = async (bill: Bill) => {
+    if (!isAdmin) return;
     const items = billItems.filter((i) => i.billId === bill.id);
-    if (isAdmin) {
-      onEditBill(bill, items);
-      return;
-    }
-    const approvedReq = approvalRequests.find(
-      (r) =>
-        r.requestType === 'bill_edit' &&
-        r.billId === bill.id &&
-        r.requesterUid === userAccount?.uid &&
-        r.status === 'approved',
-    );
-    if (
-      approvedReq &&
-      bill.editApprovedForUid === userAccount?.uid &&
-      bill.editApprovalRequestId === approvedReq.id
-    ) {
-      onEditBill(bill, items, approvedReq.id);
-      return;
-    }
-
-    await submitApprovalRequest({
-      requestType: 'bill_edit',
-      billId: bill.id,
-      billNumber: bill.billNumber,
-      customerName: bill.customerName,
-      grandTotal: bill.grandTotal,
-      reason:
-        editRequestReason ||
-        tr(lang, 'Staff requested correction on bill items/amount.', 'బిల్ సవరణ కోసం సిబ్బంది అభ్యర్థన.'),
-    });
-    setEditRequestReason('');
+    onEditBill(bill, items);
   };
 
   const toggleSelectBill = (billId: string) => {
+    if (!isAdmin) return;
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(billId)) next.delete(billId);
@@ -310,6 +290,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
   };
 
   const handleCardPointerDown = (billId: string) => {
+    if (!isAdmin) return;
     longPressTriggeredRef.current = false;
     if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = window.setTimeout(() => {
@@ -438,9 +419,9 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
     return b.itemsSummary || `${b.itemCount} ${tr(lang, 'items', 'వస్తువులు')}`;
   };
 
-  const showBillsSection = categoryTab === 'all' || categoryTab === 'bills';
-  const showLabourSection = mode === 'history' && (categoryTab === 'all' || categoryTab === 'labour');
-  const showCashbookSection = mode === 'history' && (categoryTab === 'all' || categoryTab === 'cashbook');
+  const showBillsSection = effectiveCategoryTab === 'all' || effectiveCategoryTab === 'bills';
+  const showLabourSection = isAdmin && mode === 'history' && (effectiveCategoryTab === 'all' || effectiveCategoryTab === 'labour');
+  const showCashbookSection = isAdmin && mode === 'history' && (effectiveCategoryTab === 'all' || effectiveCategoryTab === 'cashbook');
 
   return (
     <div className="space-y-4">
@@ -469,8 +450,8 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
         </div>
       )}
 
-      {/* Top Segmented History Category Tabs: All | Bills | Labour | Income & Exp */}
-      {mode === 'history' && (
+      {/* Top Segmented History Category Tabs: All | Bills | Labour | Income & Exp (Admin Only) */}
+      {isAdmin && mode === 'history' && (
         <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/90 dark:bg-slate-900 p-1.5 shadow-2xs grid grid-cols-4 gap-1">
           {(
             [
@@ -532,59 +513,67 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
           </button>
         </div>
 
-        {/* All Bills | Staff Bills | My Bills */}
+        {/* All Bills | Staff Bills | My Bills (Admin Only) */}
         {showBillsSection && (
           <>
-            <div className="rounded-xl bg-[#F4EFE8] dark:bg-slate-800 p-1 grid grid-cols-3 gap-1">
-              {(
-                [
-                  { id: 'all', label: tr(lang, 'All Bills', 'అన్ని బిల్లులు') },
-                  { id: 'staff', label: tr(lang, 'Staff Bills', 'సిబ్బంది బిల్లులు') },
-                  { id: 'mine', label: tr(lang, 'My Bills', 'నా బిల్లులు') },
-                ] as const
-              ).map((o) => (
-                <button
-                  key={o.id}
-                  type="button"
-                  onClick={() => setOwnershipFilter(o.id)}
-                  className={`py-1.5 px-2 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    ownershipFilter === o.id
-                      ? 'bg-[#0A2240] text-white dark:bg-cyan-500 dark:text-slate-950 shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {o.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Secondary Lifecycle & Payment Status Pills */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="flex flex-wrap items-center gap-1">
+            {isAdmin && (
+              <div className="rounded-xl bg-[#F4EFE8] dark:bg-slate-800 p-1 grid grid-cols-3 gap-1">
                 {(
                   [
-                    { id: 'active', label: `${tr(lang, 'Active', 'యాక్టివ్')} (${activeBillsCount})` },
-                    {
-                      id: 'cancelled',
-                      label: `${tr(lang, 'Cancelled', 'రద్దు')} (${cancelledCount})`,
-                    },
-                    { id: 'trash', label: `${tr(lang, 'Trash', 'ట్రాష్')} (${trashCount})` },
+                    { id: 'all', label: tr(lang, 'All Bills', 'అన్ని బిల్లులు') },
+                    { id: 'staff', label: tr(lang, 'Staff Bills', 'సిబ్బంది బిల్లులు') },
+                    { id: 'mine', label: tr(lang, 'My Bills', 'నా బిల్లులు') },
                   ] as const
-                ).map((t) => (
+                ).map((o) => (
                   <button
-                    key={t.id}
+                    key={o.id}
                     type="button"
-                    onClick={() => setLifecycleTab(t.id)}
-                    className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
-                      lifecycleTab === t.id
-                        ? 'bg-[#0A2240]/10 text-[#0A2240] dark:bg-cyan-500/20 dark:text-cyan-300 border border-[#0A2240]/20 dark:border-cyan-500/30'
-                        : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    onClick={() => setOwnershipFilter(o.id)}
+                    className={`py-1.5 px-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      ownershipFilter === o.id
+                        ? 'bg-[#0A2240] text-white dark:bg-cyan-500 dark:text-slate-950 shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-300'
                     }`}
                   >
-                    {t.label}
+                    {o.label}
                   </button>
                 ))}
               </div>
+            )}
+
+            {/* Secondary Lifecycle & Payment Status Pills */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              {isAdmin ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: 'active', label: `${tr(lang, 'Active', 'యాక్టివ్')} (${activeBillsCount})` },
+                      {
+                        id: 'cancelled',
+                        label: `${tr(lang, 'Cancelled', 'రద్దు')} (${cancelledCount})`,
+                      },
+                      { id: 'trash', label: `${tr(lang, 'Trash', 'ట్రాష్')} (${trashCount})` },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setLifecycleTab(t.id)}
+                      className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                        lifecycleTab === t.id
+                          ? 'bg-[#0A2240]/10 text-[#0A2240] dark:bg-cyan-500/20 dark:text-cyan-300 border border-[#0A2240]/20 dark:border-cyan-500/30'
+                          : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  {tr(lang, 'My Created Bills', 'నేను తయారు చేసిన బిల్లులు')} ({activeBillsCount})
+                </span>
+              )}
 
               <select
                 value={statusFilter}
@@ -601,8 +590,8 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
         )}
       </div>
 
-      {/* Multi-select Bulk Actions Bar */}
-      {selectedIds.size > 0 && (
+      {/* Multi-select Bulk Actions Bar (Admin Only) */}
+      {isAdmin && selectedIds.size > 0 && (
         <div className="rounded-2xl bg-[#0A2240] text-white p-3 shadow-lg flex flex-wrap items-center justify-between gap-2 sticky top-16 z-20">
           <span className="text-xs font-bold">
             {selectedIds.size} {tr(lang, 'selected', 'ఎంచుకోబడ్డాయి')}
@@ -655,9 +644,11 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                 {tr(lang, 'Bills History', 'బిల్లుల చరిత్ర')} ({filteredBills.length})
               </h3>
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              {tr(lang, 'Long-press any bill to select', 'ఎంచుకోవడానికి బిల్‌ను నొక్కి ఉంచండి')}
-            </span>
+            {isAdmin && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {tr(lang, 'Long-press any bill to select', 'ఎంచుకోవడానికి బిల్‌ను నొక్కి ఉంచండి')}
+              </span>
+            )}
           </div>
 
           {filteredBills.length === 0 ? (
@@ -803,7 +794,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                             {tr(lang, 'Share / Receipt', 'షేర్ / రసీదు')}
                           </button>
 
-                          {b.billStatus === 'active' && (
+                          {isAdmin && b.billStatus === 'active' && (
                             <button
                               type="button"
                               onClick={() => void handleEditAction(b)}
@@ -814,7 +805,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                             </button>
                           )}
 
-                          {isDueActive && (
+                          {isAdmin && isDueActive && (
                             <button
                               type="button"
                               onClick={() => openPayModal(b)}
@@ -825,7 +816,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                             </button>
                           )}
 
-                          {b.billStatus === 'active' && (isAdmin || userAccount?.canCancelBills) && (
+                          {isAdmin && b.billStatus === 'active' && (
                             <button
                               type="button"
                               onClick={() => setConfirmCancelBill(b)}
@@ -1226,7 +1217,8 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                   </div>
                 </div>
 
-                {/* Mark as Paid Entry */}
+                {/* Mark as Paid Entry (Admin Only) */}
+                {isAdmin && (
                 <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
@@ -1295,6 +1287,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                     </button>
                   </div>
                 </div>
+                )}
               </div>
             )}
 
@@ -1343,7 +1336,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                 </button>
               )}
 
-              {selectedBill.billStatus === 'active' && !selectedBill.isDeleted && (
+              {isAdmin && selectedBill.billStatus === 'active' && !selectedBill.isDeleted && (
                 <>
                   <button
                     type="button"
@@ -1354,12 +1347,10 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                     className="px-3 py-2 rounded-xl bg-[#1D4ED8] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
-                    {isAdmin || selectedBill.editApprovedForUid === userAccount?.uid
-                      ? tr(lang, 'Edit Bill', 'బిల్ సవరించండి')
-                      : tr(lang, 'Request Edit Approval', 'సవరణ అనుమతి కోరండి')}
+                    {tr(lang, 'Edit Bill', 'బిల్ సవరించండి')}
                   </button>
 
-                  {isAdmin && selectedBill.amountPaid > 0 && (
+                  {selectedBill.amountPaid > 0 && (
                     <button
                       type="button"
                       onClick={async () => {

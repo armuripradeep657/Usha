@@ -301,6 +301,8 @@ interface AppContextValue {
     grandTotal?: number;
     proposedDisplayName?: string;
     proposedPhoneNumber?: string;
+    proposedEmail?: string;
+    proposedPhotoDataUrl?: string;
     reason?: string;
   }) => Promise<void>;
   decideApprovalRequest: (
@@ -1039,6 +1041,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ),
     );
 
+    const sortRowsDesc = <T,>(rows: T[], sortField?: string): T[] => {
+      if (!sortField) return rows;
+      rows.sort((a, b) => {
+        const av = (a as Record<string, unknown>)[sortField];
+        const bv = (b as Record<string, unknown>)[sortField];
+        const am =
+          av && typeof av === 'object' && 'seconds' in (av as Record<string, unknown>)
+            ? Number((av as { seconds: number }).seconds)
+            : 0;
+        const bm =
+          bv && typeof bv === 'object' && 'seconds' in (bv as Record<string, unknown>)
+            ? Number((bv as { seconds: number }).seconds)
+            : 0;
+        return bm - am;
+      });
+      return rows;
+    };
+
     const listenBizCollection = <T,>(
       colName: string,
       setter: React.Dispatch<React.SetStateAction<T[]>>,
@@ -1051,42 +1071,84 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const rows = snap.docs.map(
             (d) => ({ ...(d.data() as Record<string, unknown>), id: d.id }) as T,
           );
-          if (sortField) {
-            rows.sort((a, b) => {
-              const av = (a as Record<string, unknown>)[sortField];
-              const bv = (b as Record<string, unknown>)[sortField];
-              const am =
-                av && typeof av === 'object' && 'seconds' in (av as Record<string, unknown>)
-                  ? Number((av as { seconds: number }).seconds)
-                  : 0;
-              const bm =
-                bv && typeof bv === 'object' && 'seconds' in (bv as Record<string, unknown>)
-                  ? Number((bv as { seconds: number }).seconds)
-                  : 0;
-              return bm - am;
-            });
-          }
-          setter(rows);
+          setter(sortRowsDesc(rows, sortField));
         },
         (err) => captureSnapshotError(err, OperationType.LIST, colName),
       );
       unsubs.push(u);
     };
 
+    const listenOwnCollection = <T,>(
+      colName: string,
+      ownerField: string,
+      setter: React.Dispatch<React.SetStateAction<T[]>>,
+      sortField?: string,
+    ) => {
+      const q = query(collection(db, colName), where(ownerField, '==', userAccount.uid));
+      const u = onSnapshot(
+        q,
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => ({ ...(d.data() as Record<string, unknown>), id: d.id }) as T)
+            .filter((row) => (row as Record<string, unknown>).businessId === bizId);
+          setter(sortRowsDesc(rows, sortField));
+        },
+        (err) => captureSnapshotError(err, OperationType.LIST, colName),
+      );
+      unsubs.push(u);
+    };
+
+    const isUsrAdmin =
+      userAccount.role === 'admin' || isOwnerEmail(firebaseUser?.email);
+
+    // Core billing catalog & customer lookup shared for POS billing
     listenBizCollection<Category>('categories', setCategories);
     listenBizCollection<Product>('products', setProducts);
     listenBizCollection<Customer>('customers', setCustomers);
-    listenBizCollection<Bill>('bills', setBills, 'createdAt');
-    listenBizCollection<BillItem>('billItems', setBillItems);
-    listenBizCollection<Payment>('payments', setPayments, 'createdAt');
-    listenBizCollection<InventoryTransaction>('inventoryTransactions', setInventoryTransactions, 'createdAt');
-    listenBizCollection<NotificationItem>('notifications', setNotifications, 'createdAt');
-    listenBizCollection<MessageLog>('messageLogs', setMessageLogs, 'createdAt');
-    listenBizCollection<AuditLog>('auditLogs', setAuditLogs, 'createdAt');
-    listenBizCollection<LabourWork>('labourWorks', setLabourWorks, 'createdAt');
-    listenBizCollection<ShopEntry>('shopEntries', setShopEntries, 'createdAt');
-    listenBizCollection<ApprovalRequest>('approvalRequests', setApprovalRequests, 'createdAt');
-    listenBizCollection<DeviceSession>('devices', setDevices, 'lastActiveAt');
+
+    if (isUsrAdmin) {
+      listenBizCollection<Bill>('bills', setBills, 'createdAt');
+      listenBizCollection<BillItem>('billItems', setBillItems);
+      listenBizCollection<Payment>('payments', setPayments, 'createdAt');
+      listenBizCollection<InventoryTransaction>('inventoryTransactions', setInventoryTransactions, 'createdAt');
+      listenBizCollection<NotificationItem>('notifications', setNotifications, 'createdAt');
+      listenBizCollection<MessageLog>('messageLogs', setMessageLogs, 'createdAt');
+      listenBizCollection<AuditLog>('auditLogs', setAuditLogs, 'createdAt');
+      listenBizCollection<LabourWork>('labourWorks', setLabourWorks, 'createdAt');
+      listenBizCollection<ShopEntry>('shopEntries', setShopEntries, 'createdAt');
+      listenBizCollection<ApprovalRequest>('approvalRequests', setApprovalRequests, 'createdAt');
+      listenBizCollection<DeviceSession>('devices', setDevices, 'lastActiveAt');
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'users'), where('businessId', '==', bizId)),
+          (snap) => setStaffUsers(snap.docs.map((d) => d.data() as UserAccount)),
+          (err) => captureSnapshotError(err, OperationType.LIST, 'users'),
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'invites'), where('businessId', '==', bizId)),
+          (snap) => setInvites(snap.docs.map((d) => d.data() as Invite)),
+          (err) => captureSnapshotError(err, OperationType.LIST, 'invites'),
+        ),
+      );
+    } else {
+      // Strict Staff Isolation: Staff can ONLY view bills, billItems, profile requests, and devices belonging to themselves
+      listenOwnCollection<Bill>('bills', 'createdByUid', setBills, 'createdAt');
+      listenOwnCollection<BillItem>('billItems', 'createdByUid', setBillItems);
+      listenOwnCollection<ApprovalRequest>('approvalRequests', 'requesterUid', setApprovalRequests, 'createdAt');
+      listenOwnCollection<DeviceSession>('devices', 'userId', setDevices, 'lastActiveAt');
+
+      setPayments([]);
+      setInventoryTransactions([]);
+      setNotifications([]);
+      setMessageLogs([]);
+      setAuditLogs([]);
+      setLabourWorks([]);
+      setShopEntries([]);
+      setStaffUsers([]);
+      setInvites([]);
+    }
 
     unsubs.push(
       onSnapshot(
@@ -1138,26 +1200,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         (err) => captureSnapshotError(err, OperationType.LIST, 'upiSettings'),
       ),
     );
-
-    // Admin-scoped lists: users & invites
-    const isUsrAdmin =
-      userAccount.role === 'admin' || isOwnerEmail(firebaseUser?.email);
-    if (isUsrAdmin) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'users'), where('businessId', '==', bizId)),
-          (snap) => setStaffUsers(snap.docs.map((d) => d.data() as UserAccount)),
-          (err) => captureSnapshotError(err, OperationType.LIST, 'users'),
-        ),
-      );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'invites'), where('businessId', '==', bizId)),
-          (snap) => setInvites(snap.docs.map((d) => d.data() as Invite)),
-          (err) => captureSnapshotError(err, OperationType.LIST, 'invites'),
-        ),
-      );
-    }
 
     return () => {
       unsubs.forEach((u) => u());
@@ -2009,6 +2051,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             taxRate: line.taxRate,
             taxAmount: line.taxAmount,
             lineTotal: line.lineTotal,
+            createdByUid: firebaseUser.uid,
           };
           createdBillItems.push({ ...itemRecord, createdAt: new Date() });
           coreBatch.set(doc(db, 'billItems', itemId), {
@@ -3076,6 +3119,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           await setDoc(pubRef, buildPublicInvoicePayload(bill));
           return;
         }
+        // Only owner/admin can update existing public invoice snapshots after bill creation
+        if (!isAdmin) return;
         const existing = pubSnap.data() as Record<string, unknown>;
         const targetDue = Math.max(0, Number(bill.pendingBalance || 0));
         const targetPaid = Math.max(0, Number(bill.amountPaid || 0));
@@ -3133,6 +3178,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       notes?: string,
     ) => {
       if (!firebaseUser || !userAccount) return;
+      if (!isAdmin) {
+        throw new Error('Only the owner can edit or record payments on bills after creation.');
+      }
       const bill = bills.find((b) => b.id === billId);
       if (!bill) return;
 
@@ -4637,11 +4685,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       grandTotal?: number;
       proposedDisplayName?: string;
       proposedPhoneNumber?: string;
+      proposedEmail?: string;
+      proposedPhotoDataUrl?: string;
       reason?: string;
     }) => {
       if (!firebaseUser || !userAccount) return;
+      if (input.requestType !== 'profile_update') {
+        pushToast({
+          type: 'error',
+          title: tr(langRef.current, 'Bills cannot be edited after creation', 'బిల్ తయారైన తర్వాత సవరించలేరు'),
+        });
+        return;
+      }
       const { bizId, ownerUid, authorizedUids, authorizedEmails } = authMeta();
       const id = generateId('apr');
+      const cleanName = (input.proposedDisplayName || '').trim().slice(0, 120);
+      const cleanPhone = (input.proposedPhoneNumber || '').trim().slice(0, 30);
+      const cleanEmail = (input.proposedEmail || '').trim().toLowerCase().slice(0, 160);
+      const cleanPhoto = (input.proposedPhotoDataUrl || '').trim().slice(0, 118000);
       try {
         const batch = writeBatch(db);
         batch.set(doc(db, 'approvalRequests', id), {
@@ -4650,38 +4711,46 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ownerUid,
           authorizedUids,
           authorizedEmails,
-          requestType: input.requestType,
+          requestType: 'profile_update',
           status: 'pending',
           requesterUid: firebaseUser.uid,
           requesterName: (userAccount.displayName || 'Staff').slice(0, 120),
-          requesterEmail: (firebaseUser.email || '').slice(0, 160),
-          ...(input.billId ? { billId: input.billId } : {}),
-          ...(input.billNumber ? { billNumber: input.billNumber } : {}),
-          ...(input.customerName ? { customerName: input.customerName } : {}),
-          ...(input.grandTotal !== undefined ? { grandTotal: input.grandTotal } : {}),
-          ...(input.proposedDisplayName
-            ? { proposedDisplayName: input.proposedDisplayName.slice(0, 120) }
+          requesterEmail: (userAccount.email || firebaseUser.email || '').slice(0, 160),
+          currentDisplayName: (userAccount.displayName || '').slice(0, 120),
+          currentPhoneNumber: (userAccount.phoneNumber || '').slice(0, 30),
+          currentEmail: (userAccount.email || '').slice(0, 160),
+          ...(userAccount.photoDataUrl
+            ? { currentPhotoDataUrl: userAccount.photoDataUrl.slice(0, 118000) }
             : {}),
-          ...(input.proposedPhoneNumber
-            ? { proposedPhoneNumber: input.proposedPhoneNumber.slice(0, 30) }
-            : {}),
+          ...(cleanName ? { proposedDisplayName: cleanName } : {}),
+          ...(cleanPhone ? { proposedPhoneNumber: cleanPhone } : {}),
+          ...(cleanEmail ? { proposedEmail: cleanEmail } : {}),
+          ...(cleanPhoto ? { proposedPhotoDataUrl: cleanPhoto } : {}),
           reason: (input.reason || '').trim().slice(0, 400),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
 
         const ntfId = generateId('ntf');
+        const changedFields = [
+          cleanName && cleanName !== userAccount.displayName ? `Name: ${cleanName}` : '',
+          cleanEmail && cleanEmail !== userAccount.email ? `Email: ${cleanEmail}` : '',
+          cleanPhone && cleanPhone !== (userAccount.phoneNumber || '') ? `Phone: ${cleanPhone}` : '',
+          cleanPhoto ? 'New Photo' : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
         batch.set(doc(db, 'notifications', ntfId), {
           id: ntfId,
           businessId: bizId,
           ownerUid,
           authorizedUids,
           authorizedEmails,
-          title:
-            input.requestType === 'bill_edit'
-              ? `Bill Edit Approval Requested (${input.billNumber})`
-              : 'Staff Profile Update Requested',
-          message: `${userAccount.displayName}: ${input.reason || 'Awaiting admin decision'}`.slice(0, 400),
+          title: 'Staff Profile Update Approval Requested',
+          message: `${userAccount.displayName}: ${changedFields || input.reason || 'Awaiting owner approval'}`.slice(
+            0,
+            400,
+          ),
           type: 'approval_request',
           relatedRecordType: 'approvalRequest',
           relatedRecordId: id,
@@ -4692,7 +4761,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await batch.commit();
         pushToast({
           type: 'success',
-          title: tr(langRef.current, 'Approval request sent to Admin', 'ఆమోద అభ్యర్థన అడ్మిన్‌కు పంపబడింది'),
+          title: tr(langRef.current, 'Profile update sent for Owner approval', 'ప్రొఫైల్ మార్పు యజమాని ఆమోదానికి పంపబడింది'),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `approvalRequests/${id}`);
@@ -4719,22 +4788,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
 
-        if (decision === 'approved') {
-          if (req.requestType === 'bill_edit' && req.billId) {
-            batch.update(doc(db, 'bills', req.billId), {
-              editApprovedForUid: req.requesterUid,
-              editApprovalRequestId: req.id,
-              editApprovedAt: serverTimestamp(),
-              editApprovedByName: (userAccount.displayName || OWNER_NAME).slice(0, 120),
-              updatedAt: serverTimestamp(),
-            });
-          } else if (req.requestType === 'profile_update') {
-            batch.update(doc(db, 'users', req.requesterUid), {
-              ...(req.proposedDisplayName ? { displayName: req.proposedDisplayName } : {}),
-              ...(req.proposedPhoneNumber ? { phoneNumber: req.proposedPhoneNumber } : {}),
-              updatedAt: serverTimestamp(),
-            });
+        if (decision === 'approved' && req.requestType === 'profile_update') {
+          const userPatch: Record<string, unknown> = {
+            updatedAt: serverTimestamp(),
+          };
+          if (req.proposedDisplayName && req.proposedDisplayName.trim()) {
+            userPatch.displayName = req.proposedDisplayName.trim().slice(0, 120);
           }
+          if (req.proposedPhoneNumber !== undefined && req.proposedPhoneNumber.trim()) {
+            userPatch.phoneNumber = req.proposedPhoneNumber.trim().slice(0, 30);
+          }
+          if (
+            req.proposedEmail &&
+            req.proposedEmail.trim().length >= 3 &&
+            req.proposedEmail.includes('@')
+          ) {
+            userPatch.email = req.proposedEmail.trim().toLowerCase().slice(0, 160);
+          }
+          if (req.proposedPhotoDataUrl && req.proposedPhotoDataUrl.startsWith('data:image/')) {
+            userPatch.photoDataUrl = req.proposedPhotoDataUrl.slice(0, 118000);
+          }
+          batch.update(doc(db, 'users', req.requesterUid), userPatch);
         }
 
         const ntfId = generateId('ntf');
@@ -4744,8 +4818,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ownerUid,
           authorizedUids,
           authorizedEmails,
-          title: `Request ${decision === 'approved' ? 'Approved' : 'Rejected'}`,
-          message: `${req.requestType === 'bill_edit' ? req.billNumber : req.requesterName} ${decision} by ${userAccount.displayName}`.slice(
+          title: `Profile Update ${decision === 'approved' ? 'Approved' : 'Rejected'}`,
+          message: `${req.requesterName}'s profile update ${decision} by ${userAccount.displayName}`.slice(
             0,
             400,
           ),
@@ -4761,8 +4835,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           type: 'success',
           title:
             decision === 'approved'
-              ? tr(langRef.current, 'Request approved', 'అభ్యర్థన ఆమోదించబడింది')
-              : tr(langRef.current, 'Request rejected', 'అభ్యర్థన తిరస్కరించబడింది'),
+              ? tr(langRef.current, 'Profile update approved & applied', 'ప్రొఫైల్ మార్పు ఆమోదించబడింది')
+              : tr(langRef.current, 'Profile update rejected', 'ప్రొఫైల్ మార్పు తిరస్కరించబడింది'),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `approvalRequests/${requestId}`);

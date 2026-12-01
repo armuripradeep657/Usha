@@ -174,23 +174,65 @@ export function NotificationsDrawer({
             approvalRequests.map((req) => (
               <div
                 key={req.id}
-                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-2"
+                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />
                     {req.requestType === 'bill_edit'
                       ? `${tr(lang, 'Bill Edit:', 'బిల్ సవరణ:')} ${req.billNumber}`
-                      : tr(lang, 'Profile Update', 'ప్రొఫైల్ మార్పు')}
+                      : tr(lang, 'Staff Profile Update', 'సిబ్బంది ప్రొఫైల్ మార్పు')}
                   </span>
-                  <span className="text-[11px] font-semibold uppercase text-slate-500">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                      req.status === 'approved'
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : req.status === 'rejected'
+                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                    }`}
+                  >
                     {translateStatus(req.status, lang)}
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300">
-                  {tr(lang, 'Requested by', 'అభ్యర్థించినది:')} <span className="font-semibold">{req.requesterName}</span>
+                  {tr(lang, 'Requested by', 'అభ్యర్థించినది:')}{' '}
+                  <span className="font-semibold">{req.requesterName}</span>
                   {req.reason ? ` — ${req.reason}` : ''}
                 </p>
+
+                {req.requestType === 'profile_update' && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 flex items-start gap-2.5 text-[11px]">
+                    {req.proposedPhotoDataUrl && (
+                      <img
+                        src={req.proposedPhotoDataUrl}
+                        alt={req.proposedDisplayName || req.requesterName}
+                        className="w-11 h-11 rounded-lg object-cover border border-amber-300 shrink-0"
+                      />
+                    )}
+                    <div className="space-y-0.5 min-w-0 text-slate-700 dark:text-slate-200">
+                      {req.proposedDisplayName && (
+                        <p className="truncate">
+                          <span className="text-slate-400">{tr(lang, 'Name:', 'పేరు:')}</span>{' '}
+                          <strong>{req.proposedDisplayName}</strong>
+                        </p>
+                      )}
+                      {req.proposedEmail && (
+                        <p className="truncate">
+                          <span className="text-slate-400">{tr(lang, 'Email:', 'ఇమెయిల్:')}</span>{' '}
+                          <strong>{req.proposedEmail}</strong>
+                        </p>
+                      )}
+                      {req.proposedPhoneNumber && (
+                        <p className="truncate">
+                          <span className="text-slate-400">{tr(lang, 'Phone:', 'ఫోన్:')}</span>{' '}
+                          <strong>{req.proposedPhoneNumber}</strong>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {req.status === 'pending' && isAdmin && (
                   <div className="flex gap-2 pt-1">
                     <button

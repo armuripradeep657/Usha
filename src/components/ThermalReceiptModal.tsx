@@ -964,8 +964,8 @@ export function ThermalReceiptModal({
             )}
           </div>
 
-          {/* Owner Quick Payment Confirmation Strip for Due Bills */}
-          {isDue && (
+          {/* Owner Quick Payment Confirmation Strip for Due Bills (Admin Only) */}
+          {isDue && isAdmin && (
             <div className="no-print p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2.5">
               <div>
                 <p className="text-xs font-bold text-amber-900 dark:text-amber-300">

@@ -84,36 +84,36 @@ export function NavigationShell({
     badge?: number;
   }> = [
     { id: 'pos', label: 'New Billing', labelTe: 'కొత్త బిల్లింగ్', icon: FilePlus, visible: true },
-    { id: 'dashboard', label: 'Dashboard', labelTe: 'డ్యాష్‌బోర్డ్', icon: LayoutDashboard, visible: true },
+    { id: 'dashboard', label: 'Dashboard', labelTe: 'డ్యాష్‌బోర్డ్', icon: LayoutDashboard, visible: isAdmin },
     { id: 'bills', label: 'Bill History', labelTe: 'బిల్లుల చరిత్ర', icon: History, visible: true },
     { id: 'verify', label: 'Verify Scanner', labelTe: 'వెరిఫై స్కానర్', icon: ScanLine, visible: true },
-    { id: 'profile', label: 'My Profile & Login', labelTe: 'నా ప్రొఫైల్ & లాగిన్', icon: UserRound, visible: true },
-    { id: 'invoices', label: 'Invoices', labelTe: 'ఇన్‌వాయిస్‌లు', icon: FileText, visible: true },
-    { id: 'receipts', label: 'Thermal Receipts', labelTe: 'థర్మల్ రసీదులు', icon: Printer, visible: true },
-    { id: 'products', label: 'Products', labelTe: 'వస్తువులు', icon: Package, visible: true },
-    { id: 'customers', label: 'Customers', labelTe: 'కస్టమర్లు', icon: Users, visible: true },
-    { id: 'cashbook', label: 'Income & Expenses', labelTe: 'ఆదాయం & ఖర్చులు', icon: Wallet, visible: true },
-    { id: 'payments', label: 'Payments', labelTe: 'చెల్లింపులు', icon: CreditCard, visible: true },
-    { id: 'upi', label: 'UPI QR Management', labelTe: 'యూపీఐ QR నిర్వహణ', icon: QrCode, visible: isAdmin },
     {
-      id: 'reports',
-      label: 'Reports',
-      labelTe: 'రిపోర్టులు',
-      icon: BarChart3,
-      visible: isAdmin || Boolean(userAccount?.canViewReports),
+      id: 'profile',
+      label: isAdmin ? 'My Profile & Login' : 'Profile',
+      labelTe: isAdmin ? 'నా ప్రొఫైల్ & లాగిన్' : 'ప్రొఫైల్',
+      icon: UserRound,
+      visible: true,
     },
+    { id: 'invoices', label: 'Invoices', labelTe: 'ఇన్‌వాయిస్‌లు', icon: FileText, visible: isAdmin },
+    { id: 'receipts', label: 'Thermal Receipts', labelTe: 'థర్మల్ రసీదులు', icon: Printer, visible: isAdmin },
+    { id: 'products', label: 'Products', labelTe: 'వస్తువులు', icon: Package, visible: isAdmin },
+    { id: 'customers', label: 'Customers', labelTe: 'కస్టమర్లు', icon: Users, visible: isAdmin },
+    { id: 'cashbook', label: 'Income & Expenses', labelTe: 'ఆదాయం & ఖర్చులు', icon: Wallet, visible: isAdmin },
+    { id: 'payments', label: 'Payments', labelTe: 'చెల్లింపులు', icon: CreditCard, visible: isAdmin },
+    { id: 'upi', label: 'UPI QR Management', labelTe: 'యూపీఐ QR నిర్వహణ', icon: QrCode, visible: isAdmin },
+    { id: 'reports', label: 'Reports', labelTe: 'రిపోర్టులు', icon: BarChart3, visible: isAdmin },
     {
       id: 'notifications_action',
       label: 'Notifications',
       labelTe: 'నోటిఫికేషన్లు',
       icon: Bell,
-      visible: true,
+      visible: isAdmin,
       badge: badgeCount,
     },
-    { id: 'devices', label: 'Device Management', labelTe: 'డివైజ్ నిర్వహణ', icon: Monitor, visible: true },
+    { id: 'devices', label: 'Device Management', labelTe: 'డివైజ్ నిర్వహణ', icon: Monitor, visible: isAdmin },
     { id: 'users', label: 'User Management', labelTe: 'యూజర్ నిర్వహణ', icon: UserCog, visible: isAdmin },
-    { id: 'settings', label: 'Business Settings', labelTe: 'బిజినెస్ సెట్టింగ్స్', icon: Settings, visible: true },
-    { id: 'help', label: 'Help & Support', labelTe: 'సహాయం & సపోర్ట్', icon: HelpCircle, visible: true },
+    { id: 'settings', label: 'Business Settings', labelTe: 'బిజినెస్ సెట్టింగ్స్', icon: Settings, visible: isAdmin },
+    { id: 'help', label: 'Help & Support', labelTe: 'సహాయం & సపోర్ట్', icon: HelpCircle, visible: isAdmin },
   ];
 
   const handleNavClick = (id: AppView | 'notifications_action') => {
@@ -369,20 +369,22 @@ export function NavigationShell({
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenNotifications}
-            aria-label={tr(lang, 'Notifications', 'నోటిఫికేషన్లు')}
-            title={tr(lang, 'Notifications', 'నోటిఫికేషన్లు')}
-            className="relative p-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0A2240] dark:text-cyan-300 hover:bg-[#EFE9DF] dark:hover:bg-slate-700 transition-colors shadow-2xs shrink-0 cursor-pointer"
-          >
-            <Bell className="w-4 h-4" />
-            {badgeCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center shadow-xs">
-                {badgeCount > 99 ? '99+' : badgeCount}
-              </span>
-            )}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              aria-label={tr(lang, 'Notifications', 'నోటిఫికేషన్లు')}
+              title={tr(lang, 'Notifications', 'నోటిఫికేషన్లు')}
+              className="relative p-2 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0A2240] dark:text-cyan-300 hover:bg-[#EFE9DF] dark:hover:bg-slate-700 transition-colors shadow-2xs shrink-0 cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {badgeCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center shadow-xs">
+                  {badgeCount > 99 ? '99+' : badgeCount}
+                </span>
+              )}
+            </button>
+          )}
         </header>
 
         {/* Page Body */}
@@ -416,15 +418,27 @@ export function NavigationShell({
         </main>
       </div>
 
-      {/* 5-Item Mobile Bottom Navigation */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#FAF8F5]/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-[#EAE2D7] dark:border-slate-800 grid grid-cols-5 min-h-[64px] pb-safe no-print">
-        {[
-          { id: 'pos' as AppView, label: 'Bill', labelTe: 'బిల్', icon: FilePlus },
-          { id: 'products' as AppView, label: 'Products', labelTe: 'వస్తువులు', icon: Package },
-          { id: 'cashbook' as AppView, label: 'Income/Exp', labelTe: 'ఆదాయం/ఖర్చు', icon: Wallet },
-          { id: 'bills' as AppView, label: 'History', labelTe: 'చరిత్ర', icon: History },
-          { id: 'settings' as AppView, label: 'Settings', labelTe: 'సెట్టింగ్స్', icon: Settings },
-        ].map((item) => {
+      {/* Mobile Bottom Navigation (5 items for Admin, 4 focused items for Staff) */}
+      <nav
+        className={`lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#FAF8F5]/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-[#EAE2D7] dark:border-slate-800 grid ${
+          isAdmin ? 'grid-cols-5' : 'grid-cols-4'
+        } min-h-[64px] pb-safe no-print`}
+      >
+        {(isAdmin
+          ? [
+              { id: 'pos' as AppView, label: 'Bill', labelTe: 'బిల్', icon: FilePlus },
+              { id: 'products' as AppView, label: 'Products', labelTe: 'వస్తువులు', icon: Package },
+              { id: 'cashbook' as AppView, label: 'Income/Exp', labelTe: 'ఆదాయం/ఖర్చు', icon: Wallet },
+              { id: 'bills' as AppView, label: 'History', labelTe: 'చరిత్ర', icon: History },
+              { id: 'settings' as AppView, label: 'Settings', labelTe: 'సెట్టింగ్స్', icon: Settings },
+            ]
+          : [
+              { id: 'pos' as AppView, label: 'Bill', labelTe: 'బిల్', icon: FilePlus },
+              { id: 'bills' as AppView, label: 'History', labelTe: 'చరిత్ర', icon: History },
+              { id: 'verify' as AppView, label: 'Scanner', labelTe: 'స్కానర్', icon: ScanLine },
+              { id: 'profile' as AppView, label: 'Profile', labelTe: 'ప్రొఫైల్', icon: UserRound },
+            ]
+        ).map((item) => {
           const Icon = item.icon;
           const active = activeView === item.id;
           return (

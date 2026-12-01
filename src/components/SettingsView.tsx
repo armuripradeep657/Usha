@@ -1622,10 +1622,10 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                   displayName: invName.trim(),
                   role: invRole,
                   phoneNumber: invPhone.trim(),
-                  canEditBills: invCanEdit,
-                  canCancelBills: invCanCancel,
-                  canViewReports: invCanReports,
-                  canManageProducts: invCanProducts,
+                  canEditBills: invRole === 'admin',
+                  canCancelBills: invRole === 'admin',
+                  canViewReports: invRole === 'admin',
+                  canManageProducts: invRole === 'admin',
                 });
                 setInvEmail('');
                 setInvName('');
@@ -1673,7 +1673,7 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                 onChange={(e) => setInvRole(e.target.value as UserRole)}
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               >
-                <option value="cashier">{tr(lang, 'Cashier / Staff', 'క్యాషియర్ / సిబ్బంది')}</option>
+                <option value="cashier">{tr(lang, 'Staff (Limited Portal)', 'సిబ్బంది (పరిమిత పోర్టల్)')}</option>
                 <option value="admin">{tr(lang, 'Co-Admin (Full Access)', 'సహ-అడ్మిన్ (పూర్తి హక్కులు)')}</option>
               </select>
               <input
@@ -1686,39 +1686,12 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
             </div>
 
             {invRole === 'cashier' && (
-              <div className="space-y-1.5 pt-1">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={invCanProducts}
-                    onChange={(e) => setInvCanProducts(e.target.checked)}
-                  />
-                  {tr(lang, 'Can manage products & stock', 'వస్తువులు & స్టాక్ నిర్వహించవచ్చు')}
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={invCanReports}
-                    onChange={(e) => setInvCanReports(e.target.checked)}
-                  />
-                  {tr(lang, 'Can view reports', 'రిపోర్టులు చూడవచ్చు')}
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={invCanCancel}
-                    onChange={(e) => setInvCanCancel(e.target.checked)}
-                  />
-                  {tr(lang, 'Can cancel bills', 'బిల్లులు రద్దు చేయవచ్చు')}
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={invCanEdit}
-                    onChange={(e) => setInvCanEdit(e.target.checked)}
-                  />
-                  {tr(lang, 'Can edit bills directly', 'బిల్లులను నేరుగా సవరించవచ్చు')}
-                </label>
+              <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/50 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                {tr(
+                  lang,
+                  'Limited Staff Portal: Can create bills, send bills on WhatsApp, scan/view only their own bills, and manage their profile (edits require Owner approval). Cannot edit bills after creation or see Owner/other staff bills.',
+                  'పరిమిత సిబ్బంది పోర్టల్: కొత్త బిల్లులు తయారు చేయవచ్చు, వాట్సాప్‌లో పంపవచ్చు, కేవలం తమ స్వంత బిల్లులు మాత్రమే చూడవచ్చు మరియు ప్రొఫైల్ నిర్వహించవచ్చు (మార్పులకు యజమాని ఆమోదం అవసరం). బిల్లులు సవరించలేరు మరియు ఇతరుల బిల్లులు చూడలేరు.',
+                )}
               </div>
             )}
 

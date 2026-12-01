@@ -275,6 +275,7 @@
         "taxRate": { "type": "number" },
         "taxAmount": { "type": "number" },
         "lineTotal": { "type": "number" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "billId", "businessId", "ownerUid", "authorizedUids", "productId", "productName", "quantity", "unitPrice", "discount", "taxRate", "taxAmount", "lineTotal", "createdAt"]

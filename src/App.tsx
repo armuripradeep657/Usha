@@ -27,6 +27,7 @@ import type { AppView, Bill, BillItem } from './types';
 import { probeVerifiedPublicOrigin } from './utils/publicUrl';
 
 const SHORTCUT_VIEWS: ReadonlySet<AppView> = new Set(['pos', 'bills', 'products', 'dashboard']);
+const STAFF_ALLOWED_VIEWS: ReadonlySet<AppView> = new Set(['pos', 'bills', 'verify', 'profile']);
 
 function getInitialShortcutView(): AppView {
   if (typeof window === 'undefined') return 'pos';
@@ -42,7 +43,7 @@ function getInitialShortcutView(): AppView {
 }
 
 function MainShell() {
-  const { authReady, firebaseUser, userAccount, isMpinLocked, billItems } = useApp();
+  const { authReady, firebaseUser, userAccount, isAdmin, isMpinLocked, billItems } = useApp();
   const [showSplash, setShowSplash] = useState(true);
   const [activeView, setActiveView] = useState<AppView>(getInitialShortcutView);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -57,6 +58,13 @@ function MainShell() {
     const timer = window.setTimeout(() => setShowSplash(false), 750);
     return () => window.clearTimeout(timer);
   }, []);
+
+  // Force staff users to only their 4 allowed views (pos, bills, verify, profile)
+  useEffect(() => {
+    if (userAccount && !isAdmin && !STAFF_ALLOWED_VIEWS.has(activeView)) {
+      setActiveView('pos');
+    }
+  }, [activeView, isAdmin, userAccount]);
 
   if (!authReady || showSplash) {
     return (
@@ -75,11 +83,15 @@ function MainShell() {
     );
   }
 
+  const effectiveView: AppView =
+    !isAdmin && !STAFF_ALLOWED_VIEWS.has(activeView) ? 'pos' : activeView;
+
   const receiptItems = receiptBill
     ? billItems.filter((i) => i.billId === receiptBill.id)
     : [];
 
   const handleOpenEditBill = (bill: Bill, items: BillItem[], approvalId?: string) => {
+    if (!isAdmin) return;
     setEditingBill(bill);
     setEditingItems(items);
     setEditingApprovalId(approvalId);
@@ -90,18 +102,21 @@ function MainShell() {
     <>
       <OfflineIndicator />
       <NavigationShell
-        activeView={activeView}
+        activeView={effectiveView}
         onNavigate={(v) => {
-          if (v !== 'pos') {
+          const target = !isAdmin && !STAFF_ALLOWED_VIEWS.has(v) ? 'pos' : v;
+          if (target !== 'pos') {
             setEditingBill(null);
             setEditingItems([]);
             setEditingApprovalId(undefined);
           }
-          setActiveView(v);
+          setActiveView(target);
         }}
-        onOpenNotifications={() => setNotificationsOpen(true)}
+        onOpenNotifications={() => {
+          if (isAdmin) setNotificationsOpen(true);
+        }}
       >
-        {activeView === 'dashboard' && (
+        {isAdmin && effectiveView === 'dashboard' && (
           <DashboardView
             onNavigate={setActiveView}
             onPrintBill={(bill) => {
@@ -110,11 +125,11 @@ function MainShell() {
             }}
           />
         )}
-        {activeView === 'pos' && (
+        {effectiveView === 'pos' && (
           <POSView
-            editingBill={editingBill}
-            editingItems={editingItems}
-            editingApprovalId={editingApprovalId}
+            editingBill={isAdmin ? editingBill : null}
+            editingItems={isAdmin ? editingItems : []}
+            editingApprovalId={isAdmin ? editingApprovalId : undefined}
             onCancelEdit={() => {
               setEditingBill(null);
               setEditingItems([]);
@@ -127,7 +142,7 @@ function MainShell() {
             }}
           />
         )}
-        {activeView === 'bills' && (
+        {effectiveView === 'bills' && (
           <BillsView
             mode="history"
             onPrintReceipt={(bill) => {
@@ -137,7 +152,7 @@ function MainShell() {
             onEditBill={handleOpenEditBill}
           />
         )}
-        {activeView === 'invoices' && (
+        {isAdmin && effectiveView === 'invoices' && (
           <BillsView
             mode="invoices"
             onPrintReceipt={(bill) => {
@@ -147,7 +162,7 @@ function MainShell() {
             onEditBill={handleOpenEditBill}
           />
         )}
-        {activeView === 'receipts' && (
+        {isAdmin && effectiveView === 'receipts' && (
           <BillsView
             mode="receipts"
             onPrintReceipt={(bill) => {
@@ -157,7 +172,7 @@ function MainShell() {
             onEditBill={handleOpenEditBill}
           />
         )}
-        {activeView === 'verify' && (
+        {effectiveView === 'verify' && (
           <VerifyScannerView
             onPrintReceipt={(bill) => {
               setReceiptJustCreated(false);
@@ -165,9 +180,9 @@ function MainShell() {
             }}
           />
         )}
-        {activeView === 'profile' && <ProfileView />}
-        {activeView === 'products' && <ProductsView initialTab="catalog" />}
-        {activeView === 'customers' && (
+        {effectiveView === 'profile' && <ProfileView />}
+        {isAdmin && effectiveView === 'products' && <ProductsView initialTab="catalog" />}
+        {isAdmin && effectiveView === 'customers' && (
           <CustomersView
             onOpenBill={(bill) => {
               setReceiptJustCreated(false);
@@ -175,20 +190,22 @@ function MainShell() {
             }}
           />
         )}
-        {activeView === 'cashbook' && <OperationsView />}
-        {activeView === 'payments' && <PaymentsView />}
-        {activeView === 'upi' && <SettingsView initialTab="upi" />}
-        {activeView === 'reports' && <ReportsView />}
-        {activeView === 'devices' && <SettingsView initialTab="devices" />}
-        {activeView === 'users' && <SettingsView initialTab="staff" />}
-        {activeView === 'settings' && <SettingsView initialTab="business" />}
-        {activeView === 'help' && <HelpSupportView />}
+        {isAdmin && effectiveView === 'cashbook' && <OperationsView />}
+        {isAdmin && effectiveView === 'payments' && <PaymentsView />}
+        {isAdmin && effectiveView === 'upi' && <SettingsView initialTab="upi" />}
+        {isAdmin && effectiveView === 'reports' && <ReportsView />}
+        {isAdmin && effectiveView === 'devices' && <SettingsView initialTab="devices" />}
+        {isAdmin && effectiveView === 'users' && <SettingsView initialTab="staff" />}
+        {isAdmin && effectiveView === 'settings' && <SettingsView initialTab="business" />}
+        {isAdmin && effectiveView === 'help' && <HelpSupportView />}
       </NavigationShell>
 
-      <NotificationsDrawer
-        open={notificationsOpen}
-        onClose={() => setNotificationsOpen(false)}
-      />
+      {isAdmin && (
+        <NotificationsDrawer
+          open={notificationsOpen}
+          onClose={() => setNotificationsOpen(false)}
+        />
+      )}
 
       <ThermalReceiptModal
         bill={receiptBill}

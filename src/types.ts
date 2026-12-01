@@ -266,6 +266,7 @@ export interface BillItem {
   taxRate: number;
   taxAmount: number;
   lineTotal: number;
+  createdByUid?: string;
   createdAt?: TimestampLike;
 }
 
