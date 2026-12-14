@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  BellRing,
   Camera,
   CheckCircle2,
   Clock,
@@ -62,6 +63,11 @@ export function ProfileView() {
     currentDeviceId,
     approvalRequests,
     catalogLanguage,
+    mobileNotifPermission,
+    mobileNotifEnabled,
+    enableMobileNotifications,
+    toggleMobileNotifications,
+    sendTestMobileNotification,
     setUserMpin,
     disableUserMpin,
     lockWithMpin,
@@ -131,6 +137,8 @@ export function ProfileView() {
             <img
               src={userAccount.photoDataUrl}
               alt={userAccount.displayName}
+              loading="lazy"
+              decoding="async"
               className="w-16 h-16 rounded-2xl object-cover border-2 border-[#D4AF37]/70 shadow-xs shrink-0"
             />
           ) : (
@@ -197,6 +205,77 @@ export function ProfileView() {
         </div>
       </div>
 
+      {/* Direct Mobile Real-Time Alerts Strip */}
+      <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 px-5 py-4 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              mobileNotifPermission === 'granted' && mobileNotifEnabled
+                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                : 'bg-cyan-50 text-[#0A2240] dark:bg-cyan-950/40 dark:text-cyan-300'
+            }`}
+          >
+            <BellRing className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-bold text-[#0A2240] dark:text-white text-sm font-display">
+              {tr(lang, 'Real-Time Mobile Notifications', 'రియల్-టైమ్ మొబైల్ నోటిఫికేషన్లు')}
+            </p>
+            <p className="text-slate-500 dark:text-slate-400">
+              {mobileNotifPermission === 'granted' && mobileNotifEnabled
+                ? tr(
+                    lang,
+                    'Active — instant alerts for bills, payments & approvals arrive directly on this device.',
+                    'యాక్టివ్ — బిల్లులు, చెల్లింపులు & అనుమతుల తక్షణ అలర్ట్‌లు నేరుగా ఈ ఫోన్‌కు వస్తాయి.',
+                  )
+                : mobileNotifPermission === 'denied'
+                ? tr(
+                    lang,
+                    'Notifications are blocked in browser Site Settings. Allow them to receive direct mobile alerts.',
+                    'బ్రౌజర్ సెట్టింగ్స్‌లో నోటిఫికేషన్లు బ్లాక్ అయ్యాయి. డైరెక్ట్ అలర్ట్‌ల కోసం అనుమతి ఇవ్వండి.',
+                  )
+                : tr(
+                    lang,
+                    'Turn on direct phone notifications for live billing and approval updates.',
+                    'లైవ్ బిల్లింగ్ మరియు అనుమతి అప్‌డేట్‌ల కోసం ఫోన్ నోటిఫికేషన్లను ఆన్ చేయండి.',
+                  )}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {mobileNotifPermission === 'granted' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void sendTestMobileNotification()}
+                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {tr(lang, 'Test Alert', 'టెస్ట్ అలర్ట్')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void toggleMobileNotifications()}
+                className={`px-3.5 py-2 rounded-xl font-bold cursor-pointer ${
+                  mobileNotifEnabled
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {mobileNotifEnabled ? tr(lang, 'Enabled', 'ఆన్ ఉంది') : tr(lang, 'Paused', 'ఆఫ్ ఉంది')}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void enableMobileNotifications()}
+              className="px-4 py-2 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 font-bold hover:opacity-95 cursor-pointer"
+            >
+              {tr(lang, 'Enable Mobile Alerts', 'మొబైల్ అలర్ట్‌లు ఆన్ చేయి')}
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Staff Profile Edit Request Form (Name, Email, Phone, Photo -> Owner Approval) */}
       {!isAdmin && editOpen && (
         <form
@@ -248,6 +327,8 @@ export function ProfileView() {
               <img
                 src={reqPhoto}
                 alt="Preview"
+                loading="lazy"
+                decoding="async"
                 className="w-16 h-16 rounded-2xl object-cover border-2 border-[#D4AF37]/70"
               />
             ) : (
@@ -528,6 +609,8 @@ export function ProfileView() {
                         <img
                           src={req.proposedPhotoDataUrl}
                           alt="Proposed"
+                          loading="lazy"
+                          decoding="async"
                           className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                         />
                       )}

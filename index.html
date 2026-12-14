@@ -63,6 +63,22 @@
     <script>
       (function () {
         try {
+          var h = window.location.hostname;
+          if (
+            window.location.protocol === 'http:' &&
+            h &&
+            h !== 'localhost' &&
+            h !== '127.0.0.1' &&
+            h !== '[::1]' &&
+            !h.endsWith('.local')
+          ) {
+            window.location.replace(
+              'https://' + window.location.host + window.location.pathname + window.location.search + window.location.hash
+            );
+            return;
+          }
+        } catch (e) {}
+        try {
           var theme = localStorage.getItem('ucw_theme');
           if (theme === 'dark') {
             document.documentElement.classList.add('dark');

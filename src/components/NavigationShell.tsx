@@ -147,6 +147,8 @@ export function NavigationShell({
             <SafeImage
               src={bizLogo}
               alt={bizName}
+              loading="eager"
+              fetchPriority="high"
               className="w-10 h-10 rounded-xl object-cover shrink-0 border border-[#D4AF37]/60 bg-[#090909]"
             />
             {!collapsed && (
@@ -360,6 +362,8 @@ export function NavigationShell({
             <SafeImage
               src={bizLogo}
               alt={bizName}
+              loading="eager"
+              fetchPriority="high"
               className="w-9 h-9 rounded-xl object-cover border border-[#D4AF37]/60 bg-[#090909] shadow-2xs shrink-0"
             />
             <h1 className="font-display font-extrabold text-base sm:text-lg text-[#0A2240] dark:text-white truncate">

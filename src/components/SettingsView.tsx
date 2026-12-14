@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Copy,
   Download,
-  ExternalLink,
   Eye,
   EyeOff,
   Globe,
@@ -27,9 +26,14 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { COMPANY_LOGO_URL, COMPANY_NAME, OWNER_NAME } from '../constants/catalogSeed';
+import {
+  BOOT_ADMIN_EMAIL,
+  COMPANY_LOGO_URL,
+  COMPANY_NAME,
+  OWNER_NAME,
+} from '../constants/catalogSeed';
 import { useApp } from '../context/AppContext';
-import type { UserRole } from '../types';
+import type { PaymentMethod, UserRole } from '../types';
 import { compressImageFile, formatCurrency, formatDateTime, toDate } from '../utils/format';
 import {
   resolveAddress,
@@ -42,7 +46,13 @@ import {
   tr,
   translateStatus,
 } from '../utils/i18n';
-import { buildUpiPaymentLinks, buildUpiQrUri } from '../utils/upi';
+import {
+  type QrJsQrVerificationResult,
+  buildUpiQrUri,
+  isLikelyPersonalVpa,
+  isValidUpiId,
+  verifyQrImageWithJsQr,
+} from '../utils/upi';
 import {
   decryptDataE2EE,
   encryptDataE2EE,
@@ -130,15 +140,25 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
 
   // UPI form
   const [upiId, setUpiId] = useState(upiSettings?.upiId || '');
+  const [showUpiId, setShowUpiId] = useState(false);
   const [upiHolder, setUpiHolder] = useState(upiSettings?.accountHolderName || OWNER_NAME);
+  const [upiBusinessName, setUpiBusinessName] = useState(
+    upiSettings?.businessName || business?.name || COMPANY_NAME,
+  );
   const [upiDesc, setUpiDesc] = useState(upiSettings?.paymentDescription || '');
   const [upiActiveMode, setUpiActiveMode] = useState<'generated' | 'uploaded'>(
     upiSettings?.activeMode || 'generated',
+  );
+  const [upiEnabled, setUpiEnabled] = useState<boolean>(upiSettings?.upiEnabled ?? true);
+  const [defaultPaymentMethod, setDefaultPaymentMethod] = useState<PaymentMethod>(
+    upiSettings?.defaultPaymentMethod || 'Cash',
   );
   const [uploadedQrDataUrl, setUploadedQrDataUrl] = useState(
     upiSettings?.uploadedQrDataUrl || '',
   );
   const [upiQrPreview, setUpiQrPreview] = useState('');
+  const [jsQrVerify, setJsQrVerify] = useState<QrJsQrVerificationResult | null>(null);
+  const [jsQrChecking, setJsQrChecking] = useState(false);
 
   // Receipt & Messaging
   const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>(
@@ -204,10 +224,13 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
     if (!upiSettings) return;
     setUpiId(upiSettings.upiId || '');
     setUpiHolder(upiSettings.accountHolderName || OWNER_NAME);
+    setUpiBusinessName(upiSettings.businessName || business?.name || COMPANY_NAME);
     setUpiDesc(upiSettings.paymentDescription || '');
     setUpiActiveMode(upiSettings.activeMode || 'generated');
+    setUpiEnabled(upiSettings.upiEnabled ?? true);
+    setDefaultPaymentMethod(upiSettings.defaultPaymentMethod || 'Cash');
     setUploadedQrDataUrl(upiSettings.uploadedQrDataUrl || '');
-  }, [upiSettings]);
+  }, [business?.name, upiSettings]);
 
   useEffect(() => {
     if (!businessSettings) return;
@@ -226,22 +249,46 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
   }, [businessSettings]);
 
   useEffect(() => {
-    if (!upiId.trim()) {
+    if (!upiId.trim() || !upiEnabled) {
       setUpiQrPreview('');
       return;
     }
     const uri = buildUpiQrUri({
       upiId,
-      payeeName: upiHolder.trim() || OWNER_NAME,
+      businessName: upiBusinessName.trim() || COMPANY_NAME,
+      payeeName: upiHolder.trim() || upiBusinessName.trim() || COMPANY_NAME,
+      note: upiDesc.trim() || 'Invoice Payment',
     });
     if (!uri) {
       setUpiQrPreview('');
       return;
     }
-    QRCode.toDataURL(uri, { width: 200, margin: 1, errorCorrectionLevel: 'M' })
+    QRCode.toDataURL(uri, { width: 240, margin: 2, errorCorrectionLevel: 'M' })
       .then(setUpiQrPreview)
       .catch(() => setUpiQrPreview(''));
-  }, [upiHolder, upiId]);
+  }, [upiBusinessName, upiDesc, upiEnabled, upiHolder, upiId]);
+
+  // Run real jsQR pixel-decode verification on whichever QR preview is active (Dynamic or Uploaded Standee)
+  useEffect(() => {
+    const activePreviewImg =
+      upiActiveMode === 'uploaded' && uploadedQrDataUrl ? uploadedQrDataUrl : upiQrPreview;
+    if (!upiEnabled || !activePreviewImg) {
+      setJsQrVerify(null);
+      setJsQrChecking(false);
+      return;
+    }
+    let cancelled = false;
+    setJsQrChecking(true);
+    void verifyQrImageWithJsQr(activePreviewImg).then((res) => {
+      if (!cancelled) {
+        setJsQrVerify(res);
+        setJsQrChecking(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [upiActiveMode, upiEnabled, upiQrPreview, uploadedQrDataUrl]);
 
   const removedBills = useMemo(() => bills.filter((b) => b.isDeleted), [bills]);
   const removedProducts = useMemo(() => products.filter((p) => p.isDeleted), [products]);
@@ -265,7 +312,22 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await compressImageFile(file, 480, 160000);
+      const MAX_QR_BYTES = 400 * 1024; // 400 KB limit
+      let dataUrl: string;
+      if (file.size <= MAX_QR_BYTES) {
+        dataUrl = await compressImageFile(file, 560, MAX_QR_BYTES);
+      } else {
+        dataUrl = await compressImageFile(file, 480, 320 * 1024);
+      }
+      if (dataUrl.length > 410000) {
+        throw new Error(
+          tr(
+            lang,
+            'Uploaded QR image must be under 400 KB. Please choose a smaller or cropped QR image.',
+            'అప్‌లోడ్ చేసే QR చిత్రం 400 KB కంటే తక్కువగా ఉండాలి.',
+          ),
+        );
+      }
       setUploadedQrDataUrl(dataUrl);
       setUpiActiveMode('uploaded');
       pushToast({
@@ -283,11 +345,16 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
     }
   };
 
-  const buildBackupPayload = () => ({
+  const buildBackupPayload = (includeHiddenUpi = false) => ({
     exportedAt: new Date().toISOString(),
     business,
     businessSettings,
-    upiSettings,
+    upiSettings: upiSettings
+      ? {
+          ...upiSettings,
+          upiId: includeHiddenUpi ? upiSettings.upiId : '',
+        }
+      : null,
     categories,
     products,
     customers,
@@ -466,15 +533,6 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
   const displayAddr = lang === 'te' ? resolveAddress(address, 'te') : address;
   const displayFooter = lang === 'te' ? resolveFooterMessage(footerMessage, 'te') : footerMessage;
   const displayNotes = lang === 'te' ? resolveInvoiceNotes(invoiceNotes, 'te') : invoiceNotes;
-
-  const upiTestLinks = useMemo(
-    () =>
-      buildUpiPaymentLinks({
-        upiId,
-        payeeName: upiHolder.trim() || OWNER_NAME,
-      }),
-    [upiHolder, upiId],
-  );
 
   return (
     <div className="space-y-5">
@@ -761,6 +819,17 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                     value={nextBillNumber}
                     onChange={(e) => setNextBillNumber(Math.max(1, Number(e.target.value || 1)))}
                     className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-500 mb-1">
+                    {tr(lang, 'Primary Contact Email', 'ప్రధాన సంప్రదింపు ఇమెయిల్')}
+                  </label>
+                  <input
+                    type="email"
+                    readOnly
+                    value={business?.ownerEmail || BOOT_ADMIN_EMAIL}
+                    className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 font-mono"
                   />
                 </div>
               </div>
@@ -1382,49 +1451,106 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
               });
               return;
             }
+            if (upiEnabled && !cleaned && !uploadedQrDataUrl) {
+              pushToast({
+                type: 'error',
+                title: tr(lang, 'UPI ID required when UPI is enabled', 'UPI ఆన్‌లో ఉన్నప్పుడు UPI ID అవసరం'),
+                message: tr(
+                  lang,
+                  'Enter a valid Business UPI ID (VPA) or disable UPI payments.',
+                  'చెల్లుబాటు అయ్యే UPI ID నమోదు చేయండి లేదా UPI చెల్లింపులను ఆఫ్ చేయండి.',
+                ),
+              });
+              return;
+            }
             const nextMode =
               upiActiveMode === 'uploaded' && uploadedQrDataUrl ? 'uploaded' : 'generated';
             await updateUpiSettings({
               upiId: cleaned,
               accountHolderName: upiHolder,
-              businessName: bizName,
+              businessName: upiBusinessName.trim() || bizName || COMPANY_NAME,
               paymentDescription: upiDesc,
               uploadedQrDataUrl,
               activeMode: nextMode,
+              upiEnabled,
+              defaultPaymentMethod,
             });
           }}
-          className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-6 shadow-xs max-w-3xl grid grid-cols-1 sm:grid-cols-12 gap-6"
+          className="rounded-2xl border border-[#EAE2D7] dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-6 shadow-xs max-w-4xl grid grid-cols-1 sm:grid-cols-12 gap-6"
         >
           <div className="sm:col-span-7 space-y-3.5 text-xs">
-            <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display">
-              {tr(lang, 'Owner UPI ID & Due Payment QR', 'యజమాని యూపీఐ & బాకీ క్యూఆర్')}
-            </h3>
-            <p className="text-[11px] text-slate-500 leading-relaxed">
-              {tr(
-                lang,
-                'Shown automatically on due bills, thermal slips, and customer pay links (PhonePe, GPay, Paytm). Automatically hidden and replaced with AMOUNT PAID once settled.',
-                'బాకీ బిల్లులు, థర్మల్ స్లిప్‌లు మరియు కస్టమర్ పేమెంట్ లింక్‌లపై కనిపిస్తుంది. PAID అయిన వెంటనే ఆటోమేటిక్‌గా తొలగించబడుతుంది.',
-              )}
-            </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#0A2240] dark:text-white font-display">
+                  {tr(lang, 'UPI Payment Configuration', 'యూపీఐ చెల్లింపు కాన్ఫిగరేషన్')}
+                </h3>
+                <p className="text-[11px] text-slate-500 leading-relaxed mt-0.5">
+                  {tr(
+                    lang,
+                    'Update your UPI ID (VPA), account holder, business name, QR mode, and default payment method anytime without editing code. Supports Google Pay, PhonePe, Paytm, BHIM, Amazon Pay, and WhatsApp Pay.',
+                    'కోడ్ మార్చకుండానే ఎప్పుడైనా మీ UPI ID, ఖాతాదారుని పేరు, వ్యాపార పేరు, QR మరియు డిఫాల్ట్ చెల్లింపు పద్ధతిని అప్‌డేట్ చేయండి.',
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {/* Enable / Disable UPI Payments Toggle */}
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800/60 px-3.5 py-2.5">
+              <div>
+                <p className="font-bold text-[#0A2240] dark:text-white">
+                  {tr(lang, 'Enable UPI Payments', 'యూపీఐ చెల్లింపులను అనుమతించండి')}
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  {upiEnabled
+                    ? tr(lang, 'Active on POS, Invoices, Receipts & Customer Portal', 'POS, ఇన్‌వాయిస్‌లు మరియు కస్టమర్ పోర్టల్‌లో యాక్టివ్')
+                    : tr(lang, 'Disabled — UPI QR & Pay by UPI buttons are hidden everywhere', 'ఆఫ్ చేయబడింది — UPI QR మరియు బటన్లు దాచబడ్డాయి')}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={upiEnabled}
+                onClick={() => setUpiEnabled((v) => !v)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                  upiEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                    upiEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Business UPI ID (VPA) */}
             <div>
               <label className="block font-semibold text-slate-500 mb-1">
-                {tr(lang, 'Merchant UPI ID (PhonePe / GPay / Bank VPA)', 'వ్యాపారి యూపీఐ ఐడి')}
+                {tr(lang, 'Business UPI ID (VPA)', 'వ్యాపారి యూపీఐ ఐడి (VPA)')}
               </label>
-              <input
-                type="text"
-                value={upiId}
-                onChange={(e) => setUpiId(e.target.value.replace(/\s+/g, ''))}
-                placeholder={tr(lang, '9876543210@ybl or name@okicici', '9876543210@ybl లేదా మీ-యూపీఐ@okicici')}
-                className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-mono"
-              />
+              <div className="relative flex items-center">
+                <input
+                  type={showUpiId ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={upiId}
+                  onChange={(e) => setUpiId(e.target.value.replace(/\s+/g, ''))}
+                  placeholder={tr(lang, 'e.g. business@ybl or 9876543210@okicici', 'ఉదా: 9876543210@ybl')}
+                  className="w-full pl-3 pr-10 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowUpiId((v) => !v)}
+                  aria-label={showUpiId ? 'Hide UPI ID' : 'Show UPI ID'}
+                  className="absolute right-2.5 p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showUpiId ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
               {/^\d{10}$/.test(upiId.trim()) && (
                 <div className="mt-1.5 space-y-1">
                   <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                    {tr(
-                      lang,
-                      'Tap your UPI app suffix to complete the handle:',
-                      'పూర్తి UPI ID కోసం మీ యాప్‌ను ఎంచుకోండి:',
-                    )}
+                    {tr(lang, 'Tap your UPI handle suffix:', 'మీ UPI హ్యాండిల్ ఎంచుకోండి:')}
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {[
@@ -1447,36 +1573,105 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                   </div>
                 </div>
               )}
+              {upiId.trim() && !/^\d{10}$/.test(upiId.trim()) && !isValidUpiId(upiId) && (
+                <div className="mt-1.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-2.5 py-2 text-[11px] text-rose-800 dark:text-rose-200 flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                  <span>
+                    {tr(
+                      lang,
+                      'Invalid UPI ID format. Check for typos or spaces (example: merchant@ybl or shopname@okicici) and verify jsQR Payload Verification Passed in the preview.',
+                      'చెల్లని UPI ID. స్పేస్‌లు లేదా అక్షర దోషాలు లేకుండా నమోదు చేయండి (ఉదా: merchant@ybl).',
+                    )}
+                  </span>
+                </div>
+              )}
+              {upiId.trim() && isValidUpiId(upiId) && isLikelyPersonalVpa(upiId) && (
+                <div className="mt-1.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5 leading-relaxed">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    {tr(
+                      lang,
+                      'Personal UPI ID detected: PhonePe, GPay & Paytm may show "Payment failed / Security error" on tap links or pre-filled QRs, and NPCI caps gallery-QR scans at ₹2,000. Use a Verified Merchant UPI ID (PhonePe Business / GPay for Business / Paytm Business / Bank Merchant VPA) or switch to Uploaded Bank Standee QR for bills above ₹2,000.',
+                      'వ్యక్తిగత UPI ID గుర్తించబడింది: PhonePe/GPay/Paytm ప్రీ-ఫిల్డ్ QR లను అడ్డుకోవచ్చు మరియు గ్యాలరీ QR కు ₹2,000 పరిమితి ఉంటుంది. Verified Merchant UPI ID లేదా Uploaded Bank Standee QR ఉపయోగించండి.',
+                    )}
+                  </span>
+                </div>
+              )}
+              {upiId.trim() && isValidUpiId(upiId) && !isLikelyPersonalVpa(upiId) && (
+                <div className="mt-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5 font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    {tr(
+                      lang,
+                      'Merchant-format UPI ID looks valid — confirm jsQR Payload Verification Passed in the preview before billing.',
+                      'మర్చంట్ UPI ID సరైన ఫార్మాట్‌లో ఉంది — ప్రివ్యూలో jsQR Verification Passed చూసుకోండి.',
+                    )}
+                  </span>
+                </div>
+              )}
             </div>
-            <div>
-              <label className="block font-semibold text-slate-500 mb-1">
-                {tr(lang, 'Account Holder Name', 'ఖాతాదారుని పేరు')}
-              </label>
-              <input
-                type="text"
-                value={lang === 'te' && upiHolder === OWNER_NAME ? displayOwner : upiHolder}
-                onChange={(e) => setUpiHolder(e.target.value)}
-                placeholder={tr(lang, 'Account holder name', 'ఖాతాదారుని పేరు')}
-                className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
-              />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-500 mb-1">
+                  {tr(lang, 'UPI Account Holder Name', 'యూపీఐ ఖాతాదారుని పేరు')}
+                </label>
+                <input
+                  type="text"
+                  value={lang === 'te' && upiHolder === OWNER_NAME ? displayOwner : upiHolder}
+                  onChange={(e) => setUpiHolder(e.target.value)}
+                  placeholder={tr(lang, 'Exact bank account holder name', 'బ్యాంక్ ఖాతాలో ఉన్న పేరు')}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-500 mb-1">
+                  {tr(lang, 'Business Name (Shown in UPI Apps)', 'వ్యాపార పేరు (UPI యాప్‌లో కనిపించేది)')}
+                </label>
+                <input
+                  type="text"
+                  value={upiBusinessName}
+                  onChange={(e) => setUpiBusinessName(e.target.value)}
+                  placeholder={COMPANY_NAME}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block font-semibold text-slate-500 mb-1">
-                {tr(lang, 'Payment Note', 'చెల్లింపు గమనిక')}
-              </label>
-              <input
-                type="text"
-                value={upiDesc}
-                onChange={(e) => setUpiDesc(e.target.value)}
-                placeholder={tr(lang, 'Cement Work Invoice Payment', 'సిమెంట్ వర్క్స్ బిల్ చెల్లింపు')}
-                className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
-              />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-500 mb-1">
+                  {tr(lang, 'Default Payment Method', 'డిఫాల్ట్ చెల్లింపు పద్ధతి')}
+                </label>
+                <select
+                  value={defaultPaymentMethod}
+                  onChange={(e) => setDefaultPaymentMethod(e.target.value as PaymentMethod)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 font-semibold"
+                >
+                  <option value="Cash">Cash</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Unpaid">Unpaid / Credit</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-500 mb-1">
+                  {tr(lang, 'Default Payment Note', 'చెల్లింపు గమనిక')}
+                </label>
+                <input
+                  type="text"
+                  value={upiDesc}
+                  onChange={(e) => setUpiDesc(e.target.value)}
+                  placeholder={tr(lang, 'Usha Cement Work Invoice', 'సిమెంట్ వర్క్స్ బిల్ చెల్లింపు')}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800"
+                />
+              </div>
             </div>
 
             {/* Active QR Source Selector + Custom Merchant QR Upload */}
             <div className="p-3.5 rounded-xl border border-[#EAE2D7] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800/60 space-y-2.5">
               <p className="font-bold text-[#0A2240] dark:text-white">
-                {tr(lang, 'Counter QR Scanner Mode', 'కౌంటర్ QR స్కానర్ మోడ్')}
+                {tr(lang, 'Payment QR Code Mode', 'చెల్లింపు QR కోడ్ మోడ్')}
               </p>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
@@ -1488,7 +1683,7 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-[#EAE2D7] dark:border-slate-700'
                   }`}
                 >
-                  {tr(lang, 'Auto UPI QR', 'ఆటో UPI QR')}
+                  {tr(lang, 'Dynamic Bill-Amount QR', 'డైనమిక్ బిల్-అమౌంట్ QR')}
                 </button>
                 <button
                   type="button"
@@ -1499,13 +1694,13 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-[#EAE2D7] dark:border-slate-700'
                   }`}
                 >
-                  {tr(lang, 'Uploaded Shop QR', 'అప్‌లోడ్ షాప్ QR')}
+                  {tr(lang, 'Uploaded Bank Standee QR', 'అప్‌లోడ్ బ్యాంక్ స్టాండీ QR')}
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#EAE2D7] dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold cursor-pointer hover:bg-slate-50">
                   <Upload className="w-3.5 h-3.5 text-[#9A4307] dark:text-cyan-400" />
-                  {tr(lang, 'Upload PhonePe / Bank QR', 'PhonePe / బ్యాంక్ QR అప్‌లోడ్')}
+                  {tr(lang, 'Upload Bank Standee QR (max 400 KB)', 'బ్యాంక్ స్టాండీ QR అప్‌లోడ్ (గరిష్టం 400 KB)')}
                   <input
                     type="file"
                     accept="image/*"
@@ -1532,78 +1727,107 @@ export function SettingsView({ initialTab = 'business' }: { initialTab?: Setting
               type="submit"
               className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-bold shadow-sm hover:bg-[#1D4ED8] cursor-pointer"
             >
-              {tr(lang, 'Save & Sync UPI to All Due Links', 'యూపీఐ సేవ్ & బాకీ లింకులకు సింక్')}
+              {tr(lang, 'Save & Sync UPI Configuration', 'యూపీఐ సెట్టింగ్స్ సేవ్ & సింక్')}
             </button>
           </div>
-          <div className="sm:col-span-5 flex flex-col items-center justify-center p-4 rounded-2xl bg-[#FAF8F5] dark:bg-slate-800/60 border border-[#EAE2D7] dark:border-slate-700 space-y-2.5">
-            {upiActiveMode === 'uploaded' && uploadedQrDataUrl ? (
-              <>
-                <img
-                  src={uploadedQrDataUrl}
-                  alt="Merchant UPI QR"
-                  className="w-44 h-44 rounded-xl bg-white p-1.5 object-contain border border-slate-200"
-                />
-                <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
-                  {tr(lang, 'Uploaded Merchant QR Active', 'అప్‌లోడ్ చేసిన QR యాక్టివ్')}
-                </span>
-              </>
-            ) : upiQrPreview ? (
-              <>
-                <img
-                  src={upiQrPreview}
-                  alt="UPI QR"
-                  className="w-44 h-44 rounded-xl bg-white p-1.5 border border-slate-200"
-                />
-                <span className="px-2 py-0.5 rounded-full bg-blue-100 dark:bg-cyan-950/60 text-[#0A2240] dark:text-cyan-300 text-[10px] font-bold">
-                  {tr(lang, 'Dynamic UPI QR Active', 'డైనమిక్ UPI QR యాక్టివ్')}
-                </span>
-              </>
-            ) : (
-              <p className="text-xs text-slate-400 text-center py-8">
+
+          <div className="sm:col-span-5 flex flex-col justify-between gap-3">
+            <div className="flex flex-col items-center justify-center p-4 rounded-2xl bg-[#FAF8F5] dark:bg-slate-800/60 border border-[#EAE2D7] dark:border-slate-700 space-y-2.5">
+              {!upiEnabled ? (
+                <p className="text-xs font-semibold text-rose-600 text-center py-8">
+                  {tr(lang, 'UPI payments are currently disabled.', 'యూపీఐ చెల్లింపులు ప్రస్తుతం ఆఫ్ చేయబడ్డాయి.')}
+                </p>
+              ) : upiActiveMode === 'uploaded' && uploadedQrDataUrl ? (
+                <>
+                  <img
+                    src={uploadedQrDataUrl}
+                    alt="Merchant UPI QR"
+                    loading="lazy"
+                    decoding="async"
+                    className="w-44 h-44 rounded-xl bg-white p-1.5 object-contain border border-slate-200"
+                  />
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
+                    {tr(lang, 'Uploaded Bank Standee QR Active', 'అప్‌లోడ్ బ్యాంక్ స్టాండీ QR యాక్టివ్')}
+                  </span>
+                </>
+              ) : upiQrPreview ? (
+                <>
+                  <img
+                    src={upiQrPreview}
+                    alt="Dynamic UPI QR Preview"
+                    loading="lazy"
+                    decoding="async"
+                    className="w-44 h-44 rounded-xl bg-white p-1.5 border border-slate-200"
+                  />
+                  <span className="px-2 py-0.5 rounded-full bg-blue-100 dark:bg-cyan-950/60 text-[#0A2240] dark:text-cyan-300 text-[10px] font-bold">
+                    {tr(lang, 'Dynamic Bill-Amount QR Active', 'డైనమిక్ బిల్-అమౌంట్ QR యాక్టివ్')}
+                  </span>
+                </>
+              ) : (
+                <p className="text-xs text-slate-400 text-center py-8">
+                  {tr(
+                    lang,
+                    'Enter your Merchant UPI ID or upload your Bank Standee QR to preview',
+                    'క్యూఆర్ చూడటానికి మీ యూపీఐ ఐడి లేదా బ్యాంక్ స్టాండీ QR అప్‌లోడ్ చేయండి',
+                  )}
+                </p>
+              )}
+
+              {/* Real jsQR Pixel-Decode Payload Verification Status */}
+              {upiEnabled && (jsQrChecking || jsQrVerify) && (
+                <div
+                  className={`w-full rounded-xl border px-3 py-2 text-[11px] space-y-0.5 ${
+                    jsQrChecking
+                      ? 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                      : jsQrVerify?.passed
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                        : 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-center gap-1.5 font-bold">
+                    {jsQrChecking ? (
+                      <span>Verifying QR with jsQR…</span>
+                    ) : jsQrVerify?.passed ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>jsQR Payload Verification Passed</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                        <span>jsQR Verification Failed</span>
+                      </>
+                    )}
+                  </div>
+                  {jsQrVerify?.passed ? (
+                    <p className="text-[10px] text-center opacity-85 font-mono truncate">
+                      UPI: {jsQrVerify.vpa}
+                    </p>
+                  ) : jsQrVerify?.error ? (
+                    <p className="text-[10px] text-center opacity-90">{jsQrVerify.error}</p>
+                  ) : null}
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500 text-center leading-relaxed">
                 {tr(
                   lang,
-                  'Enter your UPI ID or upload your shop QR to preview',
-                  'క్యూఆర్ చూడటానికి మీ యూపీఐ ఐడి లేదా షాప్ QR అప్‌లోడ్ చేయండి',
+                  'Due bills automatically display this QR on A4 PDFs, Thermal Receipts, Shareable Bill Images, and Public Invoice Links—and flip to AMOUNT PAID automatically once balance reaches ₹0.',
+                  'బాకీ బిల్లులపై ఈ QR ఆటోమేటిక్‌గా A4 PDF, థర్మల్ రసీదు, షేర్ చిత్రం మరియు ఇన్‌వాయిస్ లింక్‌లో కనిపిస్తుంది—బాకీ ₹0 అయ్యాక AMOUNT PAID గా మారుతుంది.',
                 )}
               </p>
-            )}
-            {upiId.trim() && (
-              <>
-                <p className="text-[11px] font-mono text-slate-700 dark:text-slate-300 break-all text-center font-semibold">
-                  {upiId}
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(upiId.trim());
-                        pushToast({
-                          type: 'success',
-                          title: tr(lang, 'UPI ID copied', 'UPI ID కాపీ అయింది'),
-                        });
-                      } catch {
-                        // ignore clipboard error
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3" />
-                    {tr(lang, 'Copy ID', 'కాపీ')}
-                  </button>
-                  {upiTestLinks.phonePeUrl && (
-                    <a
-                      href={upiTestLinks.phonePeUrl}
-                      target="_top"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#5F259F] text-white text-[11px] font-bold hover:opacity-95"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      {tr(lang, 'Test PhonePe', 'PhonePe టెస్ట్')}
-                    </a>
-                  )}
-                </div>
-              </>
-            )}
+            </div>
+
+            {/* Owner Verification & Best-Practices Card */}
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 text-[11px] space-y-1.5">
+              <div className="flex items-center gap-1.5 font-bold text-amber-950 dark:text-amber-200">
+                <Shield className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Manual Owner Verification &amp; ₹2,000 Gallery Limit</span>
+              </div>
+              <p className="text-amber-900/90 dark:text-amber-200/80 leading-relaxed">
+                Payments stay PENDING VERIFICATION until confirmed by the owner. For due amounts above ₹2,000, use a Verified Merchant VPA, scan live from a printed receipt/screen, or switch to Uploaded Bank Standee QR to avoid NPCI&apos;s ₹2,000 gallery-scan cap.
+              </p>
+            </div>
           </div>
         </form>
       )}

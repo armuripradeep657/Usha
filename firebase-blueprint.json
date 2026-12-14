@@ -282,7 +282,7 @@
     },
     "Payment": {
       "title": "Payment",
-      "description": "Immutable payment or refund transaction linked to a bill.",
+      "description": "Payment or refund transaction linked to a bill with strict owner/webhook verification status and audit metadata.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -297,14 +297,46 @@
         "amount": { "type": "number" },
         "method": { "type": "string", "enum": ["Cash", "UPI", "Bank Transfer", "Other"] },
         "referenceId": { "type": "string", "maxLength": 120 },
-        "status": { "type": "string", "enum": ["completed", "pending", "refunded"] },
+        "status": { "type": "string", "enum": ["pending", "initiated", "submitted", "verified", "completed", "failed", "cancelled", "refunded"] },
         "type": { "type": "string", "enum": ["payment", "refund"] },
+        "verificationSource": { "type": "string", "enum": ["manual_owner", "webhook", "pos_counter", "customer_submitted", "unverified"] },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedByName": { "type": "string", "maxLength": 120 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "failureReason": { "type": "string", "maxLength": 300 },
         "recordedByUid": { "type": "string", "maxLength": 128 },
         "recordedByName": { "type": "string", "maxLength": 120 },
         "notes": { "type": "string", "maxLength": 300 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "businessId", "ownerUid", "authorizedUids", "billId", "billNumber", "customerName", "amount", "method", "status", "type", "recordedByUid", "createdAt"]
+    },
+    "PublicPaymentClaim": {
+      "title": "PublicPaymentClaim",
+      "description": "Unverified customer-submitted UPI payment attempt awaiting owner verification (zero PII).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publicToken": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "billId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "maxLength": 60 },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "enum": ["UPI"] },
+        "referenceId": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["initiated", "submitted", "verified", "failed", "cancelled"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "verifiedPaymentId": { "type": "string", "maxLength": 128 },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedByName": { "type": "string", "maxLength": 120 },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "publicToken", "billId", "invoiceNumber", "businessId", "ownerUid", "amount", "method", "status", "createdAt", "updatedAt"]
     },
     "Invoice": {
       "title": "Invoice",
@@ -363,8 +395,10 @@
         "pendingBalance": { "type": "number" },
         "paymentMethod": { "type": "string", "maxLength": 40 },
         "paymentStatus": { "type": "string", "enum": ["paid", "partial", "pending", "cancelled", "refunded"] },
+        "upiEnabled": { "type": "boolean" },
         "upiId": { "type": "string", "maxLength": 120 },
         "upiName": { "type": "string", "maxLength": 120 },
+        "upiQrImage": { "type": "string", "maxLength": 300000 },
         "verificationBarcode": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -407,8 +441,10 @@
         "accountHolderName": { "type": "string", "maxLength": 120 },
         "businessName": { "type": "string", "maxLength": 160 },
         "paymentDescription": { "type": "string", "maxLength": 160 },
-        "uploadedQrDataUrl": { "type": "string", "maxLength": 300000 },
+        "uploadedQrDataUrl": { "type": "string", "maxLength": 410000 },
         "activeMode": { "type": "string", "enum": ["generated", "uploaded"] },
+        "upiEnabled": { "type": "boolean" },
+        "defaultPaymentMethod": { "type": "string", "enum": ["Cash", "UPI", "Bank Transfer", "Other", "Unpaid"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "businessId", "ownerUid", "authorizedUids", "upiId", "accountHolderName", "businessName", "activeMode", "updatedAt"]
@@ -652,7 +688,11 @@
     },
     "/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/Payment" },
-      "description": "Immutable payment and refund records."
+      "description": "Payment and refund ledger records with owner/webhook verification gates."
+    },
+    "/publicPaymentClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/PublicPaymentClaim" },
+      "description": "Customer-submitted unverified UPI payment claims awaiting owner verification."
     },
     "/invoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/Invoice" },

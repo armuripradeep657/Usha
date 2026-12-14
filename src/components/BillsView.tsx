@@ -5,6 +5,7 @@ import {
   Camera,
   CheckCircle,
   CheckSquare,
+  Clock,
   Copy,
   Edit3,
   FileDown,
@@ -19,6 +20,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  Smartphone,
   Square,
   Trash2,
   Wallet,
@@ -40,8 +42,9 @@ import {
 } from '../utils/i18n';
 import { generateInvoicePdf } from '../utils/pdf';
 import { buildCustomerInvoiceUrl } from '../utils/publicUrl';
-import { buildUpiQrUri } from '../utils/upi';
+import { buildUpiQrUri, isPendingVerificationStatus } from '../utils/upi';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { UpiPaymentModal } from './UpiPaymentModal';
 
 interface BillsViewProps {
   mode?: 'history' | 'invoices' | 'receipts';
@@ -57,6 +60,8 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
   const {
     bills,
     billItems,
+    payments,
+    publicPaymentClaims,
     products,
     labourWorks,
     shopEntries,
@@ -72,6 +77,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
     issueRefund,
     togglePublicLinkRevoke,
     softDeleteBill,
+    bulkSoftDeleteBills,
     restoreBill,
     purgeBill,
     upsertLabourWork,
@@ -92,15 +98,37 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
   const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'partial' | 'pending'>('all');
   const [scannerOpen, setScannerOpen] = useState(false);
 
-  // Selected Bill Modal (Barcode Lookup / Details) & Focused Record Payment Modal
+  // Selected Bill Modal (Barcode Lookup / Details), Focused Record Payment Modal & Universal UPI Modal
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
   const [payModalBill, setPayModalBill] = useState<Bill | null>(null);
+  const [upiModalBill, setUpiModalBill] = useState<Bill | null>(null);
   const [payAmount, setPayAmount] = useState<string>('');
   const [payMethod, setPayMethod] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Other'>('Cash');
   const [payNotes, setPayNotes] = useState<string>('');
   const [cancelReason, setCancelReason] = useState('');
   const [editRequestReason, setEditRequestReason] = useState('');
   const [dueQrUrl, setDueQrUrl] = useState('');
+
+  const pendingUpiByBillId = useMemo(() => {
+    const map = new Map<string, { count: number; total: number }>();
+    payments.forEach((p) => {
+      if (p.method === 'UPI' && isPendingVerificationStatus(p.status)) {
+        const cur = map.get(p.billId) || { count: 0, total: 0 };
+        cur.count += 1;
+        cur.total += Number(p.amount || 0);
+        map.set(p.billId, cur);
+      }
+    });
+    publicPaymentClaims.forEach((c) => {
+      if (c.status === 'initiated' || c.status === 'submitted') {
+        const cur = map.get(c.billId) || { count: 0, total: 0 };
+        cur.count += 1;
+        cur.total += Number(c.amount || 0);
+        map.set(c.billId, cur);
+      }
+    });
+    return map;
+  }, [payments, publicPaymentClaims]);
 
   // In-app Confirm Dialogs for Cancel & Delete
   const [confirmDeleteBill, setConfirmDeleteBill] = useState<Bill | null>(null);
@@ -130,9 +158,21 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
   );
   const trashCount = useMemo(() => bills.filter((b) => Boolean(b.isDeleted)).length, [bills]);
 
+  const billsById = useMemo(() => new Map(bills.map((b) => [b.id, b])), [bills]);
+
+  const billItemsByBillId = useMemo(() => {
+    const map = new Map<string, BillItem[]>();
+    for (const item of billItems) {
+      const list = map.get(item.billId);
+      if (list) list.push(item);
+      else map.set(item.billId, [item]);
+    }
+    return map;
+  }, [billItems]);
+
   const selectedBill = useMemo(
-    () => (selectedBillId ? bills.find((b) => b.id === selectedBillId) || null : null),
-    [bills, selectedBillId],
+    () => (selectedBillId ? billsById.get(selectedBillId) || null : null),
+    [billsById, selectedBillId],
   );
 
   const effectiveCategoryTab: HistoryCategoryTab = isAdmin ? categoryTab : 'bills';
@@ -197,8 +237,8 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
   }, [shopEntries, search]);
 
   const selectedItems = useMemo(
-    () => (selectedBill ? billItems.filter((i) => i.billId === selectedBill.id) : []),
-    [billItems, selectedBill],
+    () => (selectedBill ? billItemsByBillId.get(selectedBill.id) || [] : []),
+    [billItemsByBillId, selectedBill],
   );
 
   const selectedBillIsPaid = Boolean(
@@ -219,21 +259,26 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
 
     const buildQr = async () => {
       try {
-        if (upiSettings?.upiId?.trim()) {
+        if (upiSettings?.activeMode === 'uploaded' && upiSettings?.uploadedQrDataUrl) {
+          if (active) setDueQrUrl(upiSettings.uploadedQrDataUrl);
+          return;
+        }
+        if (upiSettings?.upiEnabled !== false && upiSettings?.upiId?.trim()) {
           const pn =
             upiSettings.accountHolderName ||
             resolveOwnerName(business?.proprietor, lang) ||
             resolveCompanyName(business?.name, lang);
           const upiUri = buildUpiQrUri({
             upiId: upiSettings.upiId,
+            businessName: upiSettings.businessName || resolveCompanyName(business?.name, 'en'),
             payeeName: pn,
             amount: selectedBill.pendingBalance,
-            note: `Bill ${selectedBill.billNumber}`,
-            transactionRef: selectedBill.billNumber,
+            invoiceNumber: selectedBill.billNumber,
+            note: `Invoice ${selectedBill.billNumber}`,
           });
           const dataUrl = await QRCode.toDataURL(upiUri, {
             width: 220,
-            margin: 1,
+            margin: 2,
             errorCorrectionLevel: 'M',
           });
           if (active) setDueQrUrl(dataUrl);
@@ -275,7 +320,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
 
   const handleEditAction = async (bill: Bill) => {
     if (!isAdmin) return;
-    const items = billItems.filter((i) => i.billId === bill.id);
+    const items = billItemsByBillId.get(bill.id) || [];
     onEditBill(bill, items);
   };
 
@@ -330,21 +375,25 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
   };
 
   const handleBulkMarkPaid = async (method: 'Cash' | 'UPI') => {
-    const ids = Array.from(selectedIds);
+    const payableBills = Array.from(selectedIds)
+      .map((id) => billsById.get(id))
+      .filter(
+        (b): b is Bill =>
+          Boolean(
+            b &&
+              b.billStatus === 'active' &&
+              !b.isDeleted &&
+              b.paymentStatus !== 'paid' &&
+              Number(b.pendingBalance || 0) > 0.01,
+          ),
+      );
+    if (payableBills.length === 0) {
+      setSelectedIds(new Set());
+      return;
+    }
     setActionBusy(true);
     try {
-      for (const id of ids) {
-        const b = bills.find((x) => x.id === id);
-        if (
-          b &&
-          b.billStatus === 'active' &&
-          !b.isDeleted &&
-          b.paymentStatus !== 'paid' &&
-          Number(b.pendingBalance || 0) > 0.01
-        ) {
-          await recordPayment(b.id, b.pendingBalance, method);
-        }
-      }
+      await Promise.all(payableBills.map((b) => recordPayment(b.id, b.pendingBalance, method)));
       setSelectedIds(new Set());
     } catch (err) {
       pushToast({
@@ -383,12 +432,17 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
   const handleBulkTrash = async () => {
     if (!isAdmin) return;
     const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
     setActionBusy(true);
+    setSelectedIds(new Set());
     try {
-      for (const id of ids) {
-        await softDeleteBill(id);
-      }
-      setSelectedIds(new Set());
+      await bulkSoftDeleteBills(ids);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: tr(lang, 'Delete failed', 'తొలగింపు విఫలమైంది'),
+        message: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setActionBusy(false);
     }
@@ -402,7 +456,7 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
   };
 
   const resolveItemsLine = (b: Bill): string => {
-    const items = billItems.filter((i) => i.billId === b.id);
+    const items = billItemsByBillId.get(b.id) || [];
     if (items.length > 0) {
       return items
         .map((it) => {
@@ -721,6 +775,12 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                               {tr(lang, 'PENDING', 'బాకీ')}
                             </span>
                           )}
+                          {isDueActive && pendingUpiByBillId.has(b.id) && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300/70">
+                              <Clock className="w-2.5 h-2.5" />
+                              {tr(lang, 'UPI Pending Verification', 'UPI ధృవీకరణ పెండింగ్')}
+                            </span>
+                          )}
                         </div>
                         {b.verificationBarcode && b.verificationBarcode !== b.billNumber && (
                           <p className="text-[11px] font-mono text-slate-400 mt-0.5">
@@ -802,6 +862,17 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                               {tr(lang, 'Edit Bill', 'బిల్ సవరణ')}
+                            </button>
+                          )}
+
+                          {isDueActive && upiSettings?.upiEnabled !== false && (
+                            <button
+                              type="button"
+                              onClick={() => setUpiModalBill(b)}
+                              className="px-3 py-1.5 rounded-xl bg-[#0A2240] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                            >
+                              <Smartphone className="w-3.5 h-3.5" />
+                              {tr(lang, 'Pay by UPI', 'UPI చెల్లించు')}
                             </button>
                           )}
 
@@ -1178,6 +1249,8 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                     <img
                       src={dueQrUrl}
                       alt={tr(lang, 'Due Payment QR', 'బాకీ చెల్లింపు QR')}
+                      loading="lazy"
+                      decoding="async"
                       className="w-32 h-32 rounded-xl border border-rose-200 dark:border-rose-800 bg-white p-1.5 shrink-0"
                     />
                   )}
@@ -1197,6 +1270,16 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
                       )}
                     </p>
                     <div className="flex flex-wrap justify-center sm:justify-start gap-2 pt-1">
+                      {upiSettings?.upiEnabled !== false && (
+                        <button
+                          type="button"
+                          onClick={() => setUpiModalBill(selectedBill)}
+                          className="px-3 py-1.5 rounded-lg bg-[#0A2240] hover:bg-[#1D4ED8] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Smartphone className="w-3 h-3" />
+                          {tr(lang, 'Pay by UPI', 'UPI చెల్లించు')}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onPrintReceipt(selectedBill)}
@@ -1641,6 +1724,9 @@ export function BillsView({ mode = 'history', onPrintReceipt, onEditBill }: Bill
         onScan={handleScanLookup}
         title={tr(lang, 'Scan Slip / Product Barcode', 'స్లిప్ / వస్తువు బార్‌కోడ్ స్కాన్')}
       />
+
+      {/* Universal UPI Payment & Verification Modal */}
+      <UpiPaymentModal bill={upiModalBill} onClose={() => setUpiModalBill(null)} />
     </div>
   );
 }

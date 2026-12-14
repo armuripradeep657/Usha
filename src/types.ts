@@ -270,6 +270,23 @@ export interface BillItem {
   createdAt?: TimestampLike;
 }
 
+export type PaymentTransactionStatus =
+  | 'pending'
+  | 'initiated'
+  | 'submitted'
+  | 'verified'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'refunded';
+
+export type PaymentVerificationSource =
+  | 'manual_owner'
+  | 'webhook'
+  | 'pos_counter'
+  | 'customer_submitted'
+  | 'unverified';
+
 export interface Payment {
   id: string;
   businessId: string;
@@ -283,12 +300,39 @@ export interface Payment {
   amount: number;
   method: 'Cash' | 'UPI' | 'Bank Transfer' | 'Other';
   referenceId?: string;
-  status: 'completed' | 'pending' | 'refunded';
+  status: PaymentTransactionStatus;
   type: 'payment' | 'refund';
+  verificationSource?: PaymentVerificationSource;
+  verifiedAt?: TimestampLike;
+  verifiedByUid?: string;
+  verifiedByName?: string;
+  idempotencyKey?: string;
+  failureReason?: string;
   recordedByUid: string;
   recordedByName?: string;
   notes?: string;
   createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
+}
+
+export interface PublicPaymentClaim {
+  id: string;
+  publicToken: string;
+  billId: string;
+  invoiceNumber: string;
+  businessId: string;
+  ownerUid: string;
+  amount: number;
+  method: 'UPI';
+  referenceId?: string;
+  status: 'initiated' | 'submitted' | 'verified' | 'failed' | 'cancelled';
+  notes?: string;
+  verifiedPaymentId?: string;
+  verifiedByUid?: string;
+  verifiedByName?: string;
+  verifiedAt?: TimestampLike;
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
 }
 
 export interface InvoiceRecord {
@@ -340,7 +384,10 @@ export interface PublicInvoice {
   pendingBalance?: number;
   paymentMethod?: string;
   paymentStatus: PaymentStatus;
+  upiEnabled?: boolean;
   upiId?: string;
+  hasUpiPay?: boolean;
+  isMerchantUpi?: boolean;
   upiName?: string;
   upiQrImage?: string;
   verificationBarcode?: string;
@@ -379,6 +426,8 @@ export interface UpiSetting {
   paymentDescription?: string;
   uploadedQrDataUrl?: string;
   activeMode: 'generated' | 'uploaded';
+  upiEnabled?: boolean;
+  defaultPaymentMethod?: PaymentMethod;
   updatedAt?: TimestampLike;
 }
 

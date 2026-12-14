@@ -17,6 +17,8 @@ export const COMPANY_LOGO_URL = '/src/assets/images/usha_venkateswara_logo_17958
 export const APP_LOGO_URL = '/app-logo.png';
 export const BACKGROUND_VIDEO_URL = '/bg-emblem-video.mp4';
 export const WATERMARK_EMBLEM_URL = '/watermark-emblem.jpg';
+export const INVOICE_MIXER_SCENE_URL = '/src/assets/images/invoice_mixer_scene_1797260143219.jpg';
+export const INVOICE_CEMENT_BAGS_URL = '/src/assets/images/invoice_cement_bags_1797260142423.jpg';
 
 export const LEGACY_SEED_CATEGORY_IDS = [
   'cat_darwaja',

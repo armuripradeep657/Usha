@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { Bell, Check, CheckCheck, ShieldAlert, Trash2, X } from 'lucide-react';
+import { Bell, BellOff, BellRing, Check, CheckCheck, ShieldAlert, Smartphone, Trash2, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatDateTime } from '../utils/format';
 import { tr, translateStatus } from '../utils/i18n';
@@ -17,6 +17,11 @@ export function NotificationsDrawer({
     approvalRequests,
     isAdmin,
     catalogLanguage,
+    mobileNotifPermission,
+    mobileNotifEnabled,
+    enableMobileNotifications,
+    toggleMobileNotifications,
+    sendTestMobileNotification,
     markNotificationRead,
     markAllNotificationsRead,
     deleteNotification,
@@ -31,6 +36,7 @@ export function NotificationsDrawer({
   const pendingApprovals = approvalRequests.filter((r) => r.status === 'pending');
   const hasUnread = notifications.some((n) => !n.isRead);
   const hasRead = notifications.some((n) => n.isRead);
+  const alertsActive = mobileNotifPermission === 'granted' && mobileNotifEnabled;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end no-print">
@@ -53,6 +59,74 @@ export function NotificationsDrawer({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* Real-Time Direct Mobile Alerts Control Bar */}
+        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/40 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                alertsActive
+                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+              }`}
+            >
+              {alertsActive ? (
+                <BellRing className="w-4 h-4" />
+              ) : mobileNotifPermission === 'denied' ? (
+                <BellOff className="w-4 h-4" />
+              ) : (
+                <Smartphone className="w-4 h-4" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                {tr(lang, 'Direct Mobile Alerts', 'డైరెక్ట్ మొబైల్ అలర్ట్‌లు')}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {alertsActive
+                  ? tr(lang, 'Live alerts active on this device', 'ఈ పరికరంలో లైవ్ అలర్ట్‌లు ఆన్‌లో ఉన్నాయి')
+                  : mobileNotifPermission === 'denied'
+                  ? tr(lang, 'Blocked in browser settings', 'బ్రౌజర్ సెట్టింగ్స్‌లో బ్లాక్ అయింది')
+                  : mobileNotifPermission === 'granted'
+                  ? tr(lang, 'Paused on this device', 'ఈ పరికరంలో తాత్కాలికంగా ఆపబడింది')
+                  : tr(lang, 'Tap Enable for instant phone alerts', 'తక్షణ ఫోన్ అలర్ట్‌ల కోసం ఆన్ చేయండి')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {mobileNotifPermission === 'granted' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void sendTestMobileNotification()}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {tr(lang, 'Test', 'టెస్ట్')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleMobileNotifications()}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    mobileNotifEnabled
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {mobileNotifEnabled ? tr(lang, 'ON', 'ఆన్') : tr(lang, 'OFF', 'ఆఫ్')}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void enableMobileNotifications()}
+                className="px-3 py-1.5 rounded-lg bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-[11px] font-bold hover:opacity-95 cursor-pointer"
+              >
+                {tr(lang, 'Enable', 'ఆన్ చేయి')}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="px-5 pt-3 pb-2 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -207,6 +281,8 @@ export function NotificationsDrawer({
                       <img
                         src={req.proposedPhotoDataUrl}
                         alt={req.proposedDisplayName || req.requesterName}
+                        loading="lazy"
+                        decoding="async"
                         className="w-11 h-11 rounded-lg object-cover border border-amber-300 shrink-0"
                       />
                     )}

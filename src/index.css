@@ -276,27 +276,91 @@
   }
 }
 
-/* Thermal & Invoice Print Isolation */
+/* Thermal & Single-Page A4 Invoice Print Isolation */
 @media print {
-  body {
-    background: #ffffff !important;
-    color: #000000 !important;
+  @page {
+    size: A4 portrait;
+    margin: 0;
   }
 
-  .no-print {
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html:has(.a4-single-page-print),
+  body:has(.a4-single-page-print) {
+    width: 210mm !important;
+    height: 297mm !important;
+    max-width: 210mm !important;
+    max-height: 297mm !important;
+    overflow: hidden !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .no-print,
+  .no-print * {
     display: none !important;
+    visibility: hidden !important;
+  }
+
+  .print-only-area,
+  .print-only-area *,
+  .print-only-container,
+  .print-only-container * {
+    visibility: visible !important;
   }
 
   .print-only-area,
   .print-only-container {
     display: block !important;
-    position: static !important;
     margin: 0 auto !important;
     box-shadow: none !important;
     border: none !important;
   }
 
+  .a4-single-page-print {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 210mm !important;
+    height: 297mm !important;
+    max-width: 210mm !important;
+    max-height: 297mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    background: #ffffff !important;
+    z-index: 999999 !important;
+    page-break-before: avoid !important;
+    page-break-after: avoid !important;
+    break-before: avoid !important;
+    break-after: avoid !important;
+    break-inside: avoid !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
   .thermal-paper-58mm {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
     width: 58mm !important;
     max-width: 58mm !important;
     padding: 2mm !important;
@@ -305,6 +369,9 @@
   }
 
   .thermal-paper-80mm {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
     width: 80mm !important;
     max-width: 80mm !important;
     padding: 3mm !important;

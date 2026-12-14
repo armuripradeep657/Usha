@@ -352,6 +352,8 @@ export function WhatsAppShareModal({ bill, items, onClose }: WhatsAppShareModalP
                 <img
                   src={billImage.dataUrl}
                   alt={`${liveBill.billNumber} Receipt`}
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-auto rounded-lg shadow-sm border border-slate-200"
                 />
               ) : (

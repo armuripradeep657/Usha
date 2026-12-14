@@ -5,7 +5,10 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
+  Copy,
+  Download,
   Languages,
   Loader2,
   MessageCircle,
@@ -13,8 +16,11 @@ import {
   PackagePlus,
   Plus,
   QrCode,
+  RefreshCw,
   Search,
+  ShieldCheck,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   Trash2,
   UserPlus,
@@ -39,7 +45,15 @@ import {
   translateVariant,
 } from '../utils/i18n';
 import { translateProductNameToTelugu } from '../utils/teluguTranslate';
-import { buildUpiQrUri } from '../utils/upi';
+import {
+  SUPPORTED_UPI_APPS,
+  buildScannableQrPng,
+  buildUpiPaymentLinks,
+  downloadQrPng,
+  generateDynamicUpiQrDataUrl,
+  normalizeUpiId,
+  watchForNoUpiApp,
+} from '../utils/upi';
 import { SafeImage } from './SafeImage';
 
 interface POSViewProps {
@@ -107,12 +121,40 @@ export function POSView({
   const [includeAuto, setIncludeAuto] = useState(false);
   const [autoCharge, setAutoCharge] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
+  const [paymentMethodUserSet, setPaymentMethodUserSet] = useState(false);
   const [paymentReference, setPaymentReference] = useState('');
+  const [ownerBankVerifiedUpi, setOwnerBankVerifiedUpi] = useState(false);
   const [amountPaid, setAmountPaid] = useState<number>(0);
   const [paidManuallyEdited, setPaidManuallyEdited] = useState(false);
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [upiQrDataUrl, setUpiQrDataUrl] = useState('');
+  const [upiQrError, setUpiQrError] = useState<string | null>(null);
+  const [upiQrRetryNonce, setUpiQrRetryNonce] = useState(0);
+  const [posUpiCopied, setPosUpiCopied] = useState<'upi' | 'amount' | null>(null);
+  const [posNoUpiAppNotice, setPosNoUpiAppNotice] = useState(false);
+  const [posUpiModalOpen, setPosUpiModalOpen] = useState(false);
+  const [preparingPosQr, setPreparingPosQr] = useState(false);
+
+  const upiEnabled = upiSettings?.upiEnabled !== false;
+
+  useEffect(() => {
+    if (editingBill || paymentMethodUserSet) return;
+    const preferred = upiSettings?.defaultPaymentMethod;
+    if (preferred) {
+      if (preferred === 'UPI' && !upiEnabled) {
+        setPaymentMethod('Cash');
+      } else {
+        setPaymentMethod(preferred);
+      }
+    }
+  }, [editingBill, paymentMethodUserSet, upiEnabled, upiSettings?.defaultPaymentMethod]);
+
+  useEffect(() => {
+    if (!upiEnabled && paymentMethod === 'UPI') {
+      setPaymentMethod('Cash');
+    }
+  }, [paymentMethod, upiEnabled]);
 
   useEffect(() => {
     if (!editingBill) return;
@@ -167,6 +209,19 @@ export function POSView({
     [products, search],
   );
 
+  const productsById = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products],
+  );
+
+  const cartQtyByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of cart) {
+      map.set(c.productId, (map.get(c.productId) || 0) + Number(c.quantity || 0));
+    }
+    return map;
+  }, [cart]);
+
   const totalPieces = useMemo(
     () => cart.reduce((sum, item) => sum + Number(item.quantity || 0), 0),
     [cart],
@@ -203,42 +258,115 @@ export function POSView({
     }
   }, [paidManuallyEdited, paymentMethod, totals.grandTotal]);
 
+  const posPayAmount = amountPaid > 0 ? amountPaid : totals.grandTotal;
+  const posCleanUpiId = normalizeUpiId(upiSettings?.upiId);
+
+  const posUpiLinks = useMemo(() => {
+    if (!upiEnabled || paymentMethod !== 'UPI' || totals.grandTotal <= 0 || !posCleanUpiId) {
+      return buildUpiPaymentLinks({ upiId: '' });
+    }
+    const nextInvoiceRef = `${business?.billPrefix || 'SLP'}-${business?.nextBillNumber || 'NEW'}`;
+    return buildUpiPaymentLinks({
+      upiId: posCleanUpiId,
+      businessName: upiSettings?.businessName || resolveCompanyName(business?.name, 'en'),
+      payeeName: upiSettings?.accountHolderName || resolveOwnerName(business?.proprietor, 'en'),
+      amount: posPayAmount,
+      invoiceNumber: nextInvoiceRef,
+      note: `Bill ${nextInvoiceRef}`,
+      transactionRef: nextInvoiceRef,
+    });
+  }, [
+    business?.billPrefix,
+    business?.name,
+    business?.nextBillNumber,
+    business?.proprietor,
+    paymentMethod,
+    posCleanUpiId,
+    posPayAmount,
+    totals.grandTotal,
+    upiEnabled,
+    upiSettings?.accountHolderName,
+    upiSettings?.businessName,
+  ]);
+
+  const activePosQrUri = posUpiLinks.qrUri;
+  const activePosPhonePeUrl = posUpiLinks.phonePeUrl;
+  const activePosLaunchUrl = posUpiLinks.androidIntentUrl || posUpiLinks.genericUpiUrl;
+
   useEffect(() => {
-    if (paymentMethod !== 'UPI' || totals.grandTotal <= 0) {
+    if (!upiEnabled || paymentMethod !== 'UPI' || totals.grandTotal <= 0) {
       setUpiQrDataUrl('');
+      setUpiQrError(null);
+      setPosUpiModalOpen(false);
       return;
     }
     if (upiSettings?.activeMode === 'uploaded' && upiSettings?.uploadedQrDataUrl) {
       setUpiQrDataUrl(upiSettings.uploadedQrDataUrl);
+      setUpiQrError(null);
       return;
     }
-    if (!upiSettings?.upiId?.trim()) {
+    if (!activePosQrUri) {
       setUpiQrDataUrl('');
+      setUpiQrError(null);
       return;
     }
     let active = true;
-    const payAmt = amountPaid > 0 ? amountPaid : totals.grandTotal;
-    const uri = buildUpiQrUri({
-      upiId: upiSettings.upiId,
-      payeeName: upiSettings.accountHolderName || resolveOwnerName(business?.proprietor, lang),
-      amount: payAmt,
-      note: resolveCompanyName(business?.name, lang),
-    });
-    if (!uri) {
-      setUpiQrDataUrl('');
-      return;
-    }
-    QRCode.toDataURL(uri, { width: 190, margin: 1, errorCorrectionLevel: 'M' })
+    setUpiQrError(null);
+    generateDynamicUpiQrDataUrl(activePosQrUri, 300)
       .then((u) => {
         if (active) setUpiQrDataUrl(u);
       })
       .catch(() => {
-        if (active) setUpiQrDataUrl('');
+        if (active) {
+          setUpiQrDataUrl('');
+          setUpiQrError(tr(lang, 'QR generation failed. Tap Retry.', 'QR రూపొందించడం విఫలమైంది.'));
+        }
       });
     return () => {
       active = false;
     };
-  }, [amountPaid, business?.name, business?.proprietor, lang, paymentMethod, totals.grandTotal, upiSettings]);
+  }, [
+    activePosQrUri,
+    lang,
+    paymentMethod,
+    totals.grandTotal,
+    upiEnabled,
+    upiQrRetryNonce,
+    upiSettings?.activeMode,
+    upiSettings?.uploadedQrDataUrl,
+  ]);
+
+  const handlePosUpiAnchorClick = () => {
+    setPosNoUpiAppNotice(false);
+    watchForNoUpiApp(() => {
+      setPosNoUpiAppNotice(true);
+    }, 2200);
+  };
+
+  const handlePosCopyField = async (val: string, field: 'upi' | 'amount') => {
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      setPosUpiCopied(field);
+      window.setTimeout(() => setPosUpiCopied(null), 2000);
+    } catch {
+      pushToast({ type: 'info', title: val });
+    }
+  };
+
+  const handlePosDownloadQr = async () => {
+    if (preparingPosQr) return;
+    setPreparingPosQr(true);
+    try {
+      const fileName = `POS-UPI-Rs${Math.round(posPayAmount)}-QR.png`;
+      const qrFile = await buildScannableQrPng(posUpiLinks.qrUri, upiQrDataUrl, fileName);
+      if (qrFile) {
+        downloadQrPng(qrFile.dataUrl, fileName);
+      }
+    } finally {
+      setPreparingPosQr(false);
+    }
+  };
 
   const addProductToCart = (prod: Product, variant?: ProductVariant) => {
     const label = variant?.label || '';
@@ -454,6 +582,10 @@ export function POSView({
         paymentMethod === 'Unpaid'
           ? 0
           : Math.min(totals.grandTotal, Math.max(0, Number(amountPaid || 0)));
+      // Anti-fraud rule: UPI payments remain PENDING VERIFICATION unless an authorized Owner
+      // explicitly confirms actual bank credit at the counter.
+      const keepUpiPending =
+        paymentMethod === 'UPI' && effectivePaid > 0 && (!isAdmin || !ownerBankVerifiedUpi);
       const payload = {
         customerId: selectedCustomerId || undefined,
         customerName: customerName.trim() || tr(lang, 'Walk-in Customer', 'వాక్-ఇన్ కస్టమర్'),
@@ -468,6 +600,7 @@ export function POSView({
         amountPaid: effectivePaid,
         paymentMethod,
         paymentReference: paymentReference.trim() || undefined,
+        pendingUpiVerification: keepUpiPending,
         notes,
       };
 
@@ -487,6 +620,7 @@ export function POSView({
         setIncludeAuto(false);
         setAutoCharge(0);
         setPaymentReference('');
+        setOwnerBankVerifiedUpi(false);
         setPaidManuallyEdited(false);
         setNotes('');
         setMobileStep('catalog');
@@ -547,12 +681,10 @@ export function POSView({
 
         {/* Product Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          {activeProducts.map((prod) => {
+          {activeProducts.map((prod, idx) => {
             const lowStock = prod.stock <= (prod.lowStockThreshold ?? 10);
             const displayName = resolveProductName(prod, products, lang);
-            const qtyInCart = cart
-              .filter((c) => c.productId === prod.id)
-              .reduce((s, c) => s + c.quantity, 0);
+            const qtyInCart = cartQtyByProductId.get(prod.id) || 0;
             return (
               <motion.button
                 key={prod.id}
@@ -569,6 +701,7 @@ export function POSView({
                   <SafeImage
                     src={prod.imageUrl}
                     alt={displayName}
+                    loading={idx < 4 ? 'eager' : 'lazy'}
                     className="w-full h-full object-cover"
                   />
                   {qtyInCart > 0 && (
@@ -786,7 +919,7 @@ export function POSView({
             </div>
           ) : (
             cart.map((item, idx) => {
-              const matchedProd = products.find((p) => p.id === item.productId);
+              const matchedProd = productsById.get(item.productId);
               const thumbUrl = item.imageUrl || matchedProd?.imageUrl || '';
               const fixedPrice = Number(
                 item.fixedUnitPrice ?? matchedProd?.sellingPrice ?? item.unitPrice,
@@ -1018,20 +1151,27 @@ export function POSView({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               {(
                 [
-                  { id: 'Cash' as PaymentMethod, label: translatePaymentMethod('Cash', lang) },
-                  { id: 'UPI' as PaymentMethod, label: 'UPI / PhonePe' },
-                  { id: 'Bank Transfer' as PaymentMethod, label: translatePaymentMethod('Bank Transfer', lang) },
-                  { id: 'Unpaid' as PaymentMethod, label: tr(lang, 'Due / Credit', 'బాకీ') },
+                  { id: 'Cash' as PaymentMethod, label: translatePaymentMethod('Cash', lang), disabled: false },
+                  {
+                    id: 'UPI' as PaymentMethod,
+                    label: upiEnabled ? tr(lang, 'UPI (All Apps)', 'UPI (అన్ని యాప్స్)') : tr(lang, 'UPI (Off)', 'UPI (ఆఫ్)'),
+                    disabled: !upiEnabled,
+                  },
+                  { id: 'Bank Transfer' as PaymentMethod, label: translatePaymentMethod('Bank Transfer', lang), disabled: false },
+                  { id: 'Unpaid' as PaymentMethod, label: tr(lang, 'Due / Credit', 'బాకీ'), disabled: false },
                 ] as const
               ).map((m) => (
                 <button
                   key={m.id}
                   type="button"
+                  disabled={m.disabled}
                   onClick={() => {
+                    setPaymentMethodUserSet(true);
                     setPaymentMethod(m.id);
+                    setOwnerBankVerifiedUpi(false);
                     setPaidManuallyEdited(false);
                   }}
-                  className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                  className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
                     paymentMethod === m.id
                       ? 'bg-[#0A2240] text-white border-[#0A2240] dark:bg-cyan-500 dark:text-slate-950 dark:border-cyan-500 shadow-xs'
                       : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-[#EAE2D7] dark:border-slate-700 hover:bg-[#FAF8F5]'
@@ -1119,12 +1259,15 @@ export function POSView({
 
           {liveDueBalance > 0.01 && (
             <div className="p-2.5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 text-[11px] space-y-2">
-              {upiSettings?.upiId?.trim() ? (
+              {upiSettings?.upiId?.trim() || upiSettings?.uploadedQrDataUrl ? (
                 <p className="text-amber-900 dark:text-amber-300 font-medium flex items-center gap-1.5">
                   <QrCode className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    {tr(lang, 'Due UPI QR & Link active:', 'బాకీ UPI QR & లింక్ సిద్ధంగా ఉంది:')}{' '}
-                    <strong className="font-mono">{upiSettings.upiId}</strong>
+                    {tr(
+                      lang,
+                      'Protected UPI Payment QR Ready (ID Hidden)',
+                      'సురక్షిత UPI చెల్లింపు QR సిద్ధంగా ఉంది (ID దాచబడింది)',
+                    )}
                   </span>
                 </p>
               ) : (
@@ -1133,17 +1276,18 @@ export function POSView({
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                     {tr(
                       lang,
-                      'Set Owner UPI ID so customer can pay due via PhonePe / UPI QR:',
-                      'కస్టమర్ PhonePe / UPI ద్వారా చెల్లించడానికి యజమాని UPI ID నమోదు చేయండి:',
+                      'Configure Owner Payment QR in Settings so customers can scan and pay:',
+                      'కస్టమర్లు స్కాన్ చేసి చెల్లించడానికి సెట్టింగ్స్‌లో యజమాని పేమెంట్ QR సెట్ చేయండి:',
                     )}
                   </p>
                   {isAdmin && (
                     <div className="flex gap-1.5">
                       <input
-                        type="text"
+                        type="password"
+                        autoComplete="off"
                         value={quickUpiInput}
                         onChange={(e) => setQuickUpiInput(e.target.value)}
-                        placeholder="9876543210@ybl / name@okicici"
+                        placeholder={tr(lang, 'Enter hidden UPI handle', 'రహస్య UPI హ్యాండిల్ నమోదు చేయండి')}
                         className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
                       />
                       <button
@@ -1169,18 +1313,174 @@ export function POSView({
             </div>
           )}
 
-          {paymentMethod === 'UPI' && upiQrDataUrl && (
-            <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-              <img src={upiQrDataUrl} alt="UPI QR" className="w-16 h-16 rounded-lg bg-white p-0.5" />
-              <div className="text-xs">
-                <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
-                  <QrCode className="w-3.5 h-3.5 text-cyan-500" />
-                  {tr(lang, 'Dynamic UPI QR', 'డైనమిక్ యూపీఐ క్యూఆర్')}
-                </p>
-                <p className="text-slate-500">
-                  {tr(lang, 'Scan with PhonePe / GPay / Any UPI', 'PhonePe / GPay / ఏదైనా UPI తో స్కాన్ చేయండి')}
-                </p>
+          {paymentMethod === 'UPI' && upiEnabled && (upiQrDataUrl || posUpiLinks.genericUpiUrl || upiQrError) && (
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-2.5">
+              <div className="flex items-center gap-3">
+                {upiQrDataUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => setPosUpiModalOpen(true)}
+                    className="shrink-0 rounded-lg bg-white p-1 border border-slate-200 hover:ring-2 hover:ring-[#0A2240]/40 transition cursor-pointer"
+                    title={tr(lang, 'Tap to enlarge QR', 'QR పెద్దదిగా చూడటానికి నొక్కండి')}
+                  >
+                    <img
+                      src={upiQrDataUrl}
+                      alt="UPI QR"
+                      loading="lazy"
+                      decoding="async"
+                      className="w-16 h-16 rounded object-contain"
+                    />
+                  </button>
+                ) : upiQrError ? (
+                  <button
+                    type="button"
+                    onClick={() => setUpiQrRetryNonce((n) => n + 1)}
+                    className="w-16 h-16 shrink-0 rounded-lg bg-rose-50 border border-rose-200 flex flex-col items-center justify-center text-[10px] font-bold text-rose-700 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 mb-0.5" />
+                    {tr(lang, 'Retry', 'మళ్ళీ')}
+                  </button>
+                ) : null}
+                <div className="min-w-0 flex-1 text-xs">
+                  <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                    <QrCode className="w-3.5 h-3.5 text-[#0A2240] dark:text-cyan-400 shrink-0" />
+                    <span className="truncate">
+                      {tr(lang, 'Universal UPI Payment', 'యూనివర్సల్ UPI చెల్లింపు')} ·{' '}
+                      <span className="font-mono-num">{formatCurrency(posPayAmount)}</span>
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {tr(
+                      lang,
+                      'Works with GPay, PhonePe, Paytm, BHIM, Amazon Pay & WhatsApp Pay',
+                      'GPay, PhonePe, Paytm, BHIM, Amazon Pay & WhatsApp Pay అన్నీ పనిచేస్తాయి',
+                    )}
+                  </p>
+                </div>
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                {activePosLaunchUrl ? (
+                  <a
+                    href={activePosLaunchUrl}
+                    onClick={handlePosUpiAnchorClick}
+                    className="sm:col-span-3 py-2 px-3 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-[11px] font-extrabold flex items-center justify-center gap-1.5 hover:opacity-95 shadow-xs"
+                  >
+                    <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                    {tr(lang, 'Open Any UPI App', 'UPI యాప్ తెరువు (అన్ని యాప్స్)')}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setPosUpiModalOpen(true)}
+                    className="sm:col-span-3 py-2 px-3 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-[11px] font-extrabold flex items-center justify-center gap-1.5 hover:opacity-95 shadow-xs cursor-pointer"
+                  >
+                    <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                    {tr(lang, 'Open UPI QR', 'UPI QR తెరువు')}
+                  </button>
+                )}
+                {activePosLaunchUrl && (
+                  <div className="sm:col-span-3 grid grid-cols-3 gap-1">
+                    {SUPPORTED_UPI_APPS.map((app) => (
+                      <a
+                        key={app.id}
+                        href={posUpiLinks.appLinks[app.id] || activePosLaunchUrl}
+                        onClick={handlePosUpiAnchorClick}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1.5 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:border-slate-400"
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: app.accent }}
+                        />
+                        <span className="truncate">{app.short}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+                {posCleanUpiId && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePosCopyField(posCleanUpiId, 'upi')}
+                    className="py-1.5 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    {posUpiCopied === 'upi' ? (
+                      <Check className="w-3 h-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3 h-3 text-slate-500" />
+                    )}
+                    {posUpiCopied === 'upi' ? tr(lang, 'Copied', 'కాపీ') : tr(lang, 'Copy UPI ID', 'UPI కాపీ')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handlePosCopyField(posPayAmount.toFixed(2), 'amount')}
+                  className="py-1.5 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  {posUpiCopied === 'amount' ? (
+                    <Check className="w-3 h-3 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3 h-3 text-slate-500" />
+                  )}
+                  {posUpiCopied === 'amount' ? tr(lang, 'Copied', 'కాపీ') : tr(lang, 'Copy Amt', 'మొత్తం కాపీ')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPosUpiModalOpen(true)}
+                  className="py-1.5 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <QrCode className="w-3 h-3 text-slate-500" />
+                  {tr(lang, 'Full QR', 'పెద్ద QR')}
+                </button>
+              </div>
+
+              {posNoUpiAppNotice && (
+                <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
+                  {tr(
+                    lang,
+                    'No UPI app detected on this device. Scan the QR code from a phone or copy the UPI ID.',
+                    'ఈ పరికరంలో UPI యాప్ కనుగొనబడలేదు. ఫోన్‌తో QR స్కాన్ చేయండి లేదా UPI ID కాపీ చేయండి.',
+                  )}
+                </p>
+              )}
+
+              {/* Anti-Fraud Verification Control */}
+              {effectivePayingNow > 0 && (
+                isAdmin ? (
+                  <label className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={ownerBankVerifiedUpi}
+                      onChange={(e) => setOwnerBankVerifiedUpi(e.target.checked)}
+                      className="mt-0.5 w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+                    />
+                    <span className="text-amber-950 dark:text-amber-200 leading-snug">
+                      <strong>
+                        {tr(
+                          lang,
+                          'Owner Bank Verification Confirmed:',
+                          'యజమాని బ్యాంక్ క్రెడిట్ ధృవీకరణ:',
+                        )}
+                      </strong>{' '}
+                      {tr(
+                        lang,
+                        'Check only after verifying actual bank/UPI credit. Leaving unchecked keeps this UPI payment PENDING VERIFICATION.',
+                        'నిజమైన బ్యాంక్ క్రెడిట్ చూసిన తర్వాతే టిక్ చేయండి. టిక్ చేయకపోతే PENDING VERIFICATION గా సేవ్ అవుతుంది.',
+                      )}
+                    </span>
+                  </label>
+                ) : (
+                  <div className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
+                    <ShieldCheck className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />
+                    <span>
+                      {tr(
+                        lang,
+                        'Security safeguard: UPI payments stay PENDING OWNER VERIFICATION until the owner confirms bank credit in Payments.',
+                        'భద్రతా నియమం: యజమాని బ్యాంక్ క్రెడిట్ ధృవీకరించే వరకు UPI చెల్లింపు PENDING VERIFICATION లో ఉంటుంది.',
+                      )}
+                    </span>
+                  </div>
+                )
+              )}
             </div>
           )}
 
@@ -1578,6 +1878,173 @@ export function POSView({
           </motion.div>
         )}
       </AnimatePresence>
+      {/* POS Universal UPI Payment Modal */}
+      {posUpiModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPosUpiModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-[#EAE2D7] dark:border-slate-800 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 bg-[#0A2240] text-white flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-bold font-display truncate">
+                  {tr(lang, 'UPI Payment QR', 'UPI చెల్లింపు QR')}
+                </p>
+                <p className="text-[11px] text-slate-300 truncate">
+                  {upiSettings?.businessName || resolveCompanyName(business?.name, lang)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPosUpiModalOpen(false)}
+                className="p-1 rounded-lg text-white/80 hover:text-white hover:bg-white/10 cursor-pointer"
+                aria-label="Close payment modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-center">
+              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800">
+                <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                  {tr(lang, 'Amount:', 'మొత్తం:')}
+                </span>
+                <span className="text-lg font-extrabold font-mono-num text-[#0A2240] dark:text-white">
+                  {formatCurrency(posPayAmount)}
+                </span>
+              </div>
+
+              {upiQrDataUrl ? (
+                <div className="mx-auto w-56 h-56 rounded-2xl bg-white p-3 border border-slate-200 shadow-xs flex items-center justify-center">
+                  <img
+                    src={upiQrDataUrl}
+                    alt="UPI Payment QR"
+                    loading="lazy"
+                    decoding="async"
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="mx-auto w-56 h-56 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col items-center justify-center p-4 gap-2 text-xs text-slate-500">
+                  <AlertCircle className="w-6 h-6 text-rose-500" />
+                  <span>{upiQrError || tr(lang, 'QR unavailable', 'QR అందుబాటులో లేదు')}</span>
+                  <button
+                    type="button"
+                    onClick={() => setUpiQrRetryNonce((n) => n + 1)}
+                    className="px-3 py-1 rounded-lg bg-[#0A2240] text-white text-xs font-bold cursor-pointer"
+                  >
+                    {tr(lang, 'Retry', 'మళ్ళీ ప్రయత్నించండి')}
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-center gap-1">
+                {SUPPORTED_UPI_APPS.map((app) => {
+                  const href = posUpiLinks.appLinks[app.id] || activePosLaunchUrl;
+                  return href ? (
+                    <a
+                      key={app.id}
+                      href={href}
+                      onClick={handlePosUpiAnchorClick}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:border-slate-400"
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{ backgroundColor: app.accent }}
+                      />
+                      {app.short}
+                    </a>
+                  ) : (
+                    <span
+                      key={app.id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[10px] font-bold text-slate-400"
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full opacity-50"
+                        style={{ backgroundColor: app.accent }}
+                      />
+                      {app.short}
+                    </span>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2">
+                {(activePosPhonePeUrl || activePosLaunchUrl) && (
+                  <div className="grid grid-cols-2 gap-2">
+                    {activePosPhonePeUrl && (
+                      <a
+                        href={activePosPhonePeUrl}
+                        onClick={handlePosUpiAnchorClick}
+                        className="w-full py-2.5 px-2.5 rounded-xl bg-[#5F259F] text-white text-xs font-extrabold flex items-center justify-center gap-1 hover:opacity-95 shadow-sm"
+                      >
+                        {tr(lang, 'Pay via PhonePe', 'PhonePe చెల్లించు')}
+                      </a>
+                    )}
+                    {activePosLaunchUrl && (
+                      <a
+                        href={activePosLaunchUrl}
+                        onClick={handlePosUpiAnchorClick}
+                        className="w-full py-2.5 px-2.5 rounded-xl bg-[#0A2240] dark:bg-cyan-500 text-white dark:text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1 hover:opacity-95 shadow-sm"
+                      >
+                        {tr(lang, 'Pay Any UPI App', 'ఏదైనా UPI యాప్')}
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  {posCleanUpiId && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePosCopyField(posCleanUpiId, 'upi')}
+                      className="py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {posUpiCopied === 'upi' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      {posUpiCopied === 'upi' ? tr(lang, 'Copied!', 'కాపీ!') : tr(lang, 'Copy UPI ID', 'UPI కాపీ')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handlePosCopyField(posPayAmount.toFixed(2), 'amount')}
+                    className="py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {posUpiCopied === 'amount' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {posUpiCopied === 'amount' ? tr(lang, 'Copied!', 'కాపీ!') : tr(lang, 'Copy Amount', 'మొత్తం కాపీ')}
+                  </button>
+                </div>
+
+                {upiQrDataUrl && (
+                  <button
+                    type="button"
+                    disabled={preparingPosQr}
+                    onClick={() => void handlePosDownloadQr()}
+                    className="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {preparingPosQr ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    {tr(lang, 'Save QR Image', 'QR చిత్రం సేవ్')}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { HelpCircle, Mail, MessageSquare, Printer, Smartphone, Trash2 } from 'lucide-react';
-import { OWNER_EMAILS } from '../constants/catalogSeed';
+import { BOOT_ADMIN_EMAIL } from '../constants/catalogSeed';
 import { useApp } from '../context/AppContext';
 import { resolveCompanyName, resolveOwnerName, tr } from '../utils/i18n';
 
@@ -128,22 +128,21 @@ export function HelpSupportView() {
               'తొలగించిన బిల్లులు మరియు వస్తువులు 10 రోజుల పాటు ట్రాష్‌లో ఉంటాయి, అడ్మిన్లు ఎప్పుడైనా పునరుద్ధరించవచ్చు.',
             )}
           </p>
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
             <p className="font-semibold text-slate-900 dark:text-white">
               {tr(lang, 'Proprietor:', 'ప్రొప్రైటర్:')}{' '}
               {resolveOwnerName(business?.proprietor, lang)}
             </p>
-            <div className="space-y-1">
-              {OWNER_EMAILS.map((ownerMail) => (
-                <p
-                  key={ownerMail}
-                  className="flex items-center gap-1.5 text-[#1D4ED8] dark:text-cyan-400 font-mono"
-                >
-                  <Mail className="w-3.5 h-3.5 shrink-0" />
-                  <span>{ownerMail}</span>
-                </p>
-              ))}
-            </div>
+            <p className="text-[11px] font-semibold text-slate-500">
+              {tr(lang, 'Primary Contact Email:', 'ప్రధాన సంప్రదింపు ఇమెయిల్:')}
+            </p>
+            <a
+              href={`mailto:${BOOT_ADMIN_EMAIL}`}
+              className="inline-flex items-center gap-1.5 text-[#1D4ED8] dark:text-cyan-400 font-mono font-bold hover:underline"
+            >
+              <Mail className="w-3.5 h-3.5 shrink-0" />
+              <span>{BOOT_ADMIN_EMAIL}</span>
+            </a>
           </div>
         </div>
       </div>

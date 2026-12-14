@@ -289,6 +289,8 @@ export function LoginView() {
             <SafeImage
               src={APP_LOGO_URL}
               alt={companyDisplay}
+              loading="eager"
+              fetchPriority="high"
               className="w-full h-full object-cover scale-[1.03]"
             />
           </div>
@@ -338,6 +340,8 @@ export function LoginView() {
         <img
           src="/src/assets/images/login_cement_craft_1796049010258.jpg"
           alt=""
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover"
         />
@@ -353,6 +357,8 @@ export function LoginView() {
         <img
           src="/src/assets/images/login_tulsi_monolith_1796049011134.jpg"
           alt=""
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover"
         />

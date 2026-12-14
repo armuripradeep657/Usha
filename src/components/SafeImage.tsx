@@ -5,9 +5,19 @@ interface SafeImageProps {
   src?: string | null;
   alt: string;
   className?: string;
+  loading?: 'lazy' | 'eager';
+  decoding?: 'async' | 'sync' | 'auto';
+  fetchPriority?: 'high' | 'low' | 'auto';
 }
 
-export function SafeImage({ src, alt, className = '' }: SafeImageProps) {
+export function SafeImage({
+  src,
+  alt,
+  className = '',
+  loading = 'lazy',
+  decoding = 'async',
+  fetchPriority,
+}: SafeImageProps) {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -29,6 +39,9 @@ export function SafeImage({ src, alt, className = '' }: SafeImageProps) {
     <img
       src={src}
       alt={alt}
+      loading={loading}
+      decoding={decoding}
+      fetchPriority={fetchPriority}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}

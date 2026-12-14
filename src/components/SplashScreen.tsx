@@ -93,6 +93,8 @@ export function SplashScreen() {
               <SafeImage
                 src={APP_LOGO_URL}
                 alt={companyTitle}
+                loading="eager"
+                fetchPriority="high"
                 className="w-full h-full object-cover scale-[1.03]"
               />
             </div>

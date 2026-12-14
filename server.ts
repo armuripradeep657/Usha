@@ -1,9 +1,11 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -92,6 +94,109 @@ function decodeFirestoreDocument(docJson: {
   return result;
 }
 
+// Ephemeral per-boot HMAC salt so rate-limit keys never store raw client IPs in memory
+const EPHEMERAL_IP_HMAC_KEY = crypto.randomBytes(32);
+
+function anonymizeClientKey(req: Request): string {
+  const rawIp = (req.ip || req.socket.remoteAddress || 'anon').slice(0, 80);
+  return crypto.createHmac('sha256', EPHEMERAL_IP_HMAC_KEY).update(rawIp).digest('hex').slice(0, 24);
+}
+
+const COMPRESSIBLE_CONTENT_TYPE_REGEX =
+  /^(?:text\/|application\/(?:json|javascript|xml|manifest\+json|xhtml\+xml)|image\/svg\+xml)/i;
+
+function createCompressionMiddleware() {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'HEAD') return next();
+    const acceptEncoding = String(req.headers['accept-encoding'] || '').toLowerCase();
+    const useBrotli = acceptEncoding.includes('br');
+    const useGzip = !useBrotli && acceptEncoding.includes('gzip');
+    if (!useBrotli && !useGzip) return next();
+
+    const encoding = useBrotli ? 'br' : 'gzip';
+    const origWrite = res.write.bind(res) as Response['write'];
+    const origEnd = res.end.bind(res) as Response['end'];
+    let compressor: zlib.BrotliCompress | zlib.Gzip | null = null;
+    let decided = false;
+
+    const shouldCompress = (): boolean => {
+      if (res.statusCode < 200 || res.statusCode === 204 || res.statusCode === 304) return false;
+      if (res.getHeader('Content-Encoding')) return false;
+      const contentType = String(res.getHeader('Content-Type') || '');
+      if (!COMPRESSIBLE_CONTENT_TYPE_REGEX.test(contentType)) return false;
+      const lenHeader = Number(res.getHeader('Content-Length') || 0);
+      if (lenHeader > 0 && lenHeader < 1024) return false;
+      return true;
+    };
+
+    const initCompressor = () => {
+      decided = true;
+      if (!shouldCompress()) return;
+      res.removeHeader('Content-Length');
+      res.setHeader('Content-Encoding', encoding);
+      const vary = String(res.getHeader('Vary') || '');
+      if (!vary.toLowerCase().includes('accept-encoding')) {
+        res.setHeader('Vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
+      }
+      compressor = useBrotli
+        ? zlib.createBrotliCompress({
+            params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+          })
+        : zlib.createGzip({ level: 6 });
+
+      compressor.on('data', (chunk: Buffer) => {
+        origWrite(chunk);
+      });
+      compressor.on('end', () => {
+        origEnd();
+      });
+      compressor.on('error', () => {
+        origEnd();
+      });
+    };
+
+    res.write = ((chunk: unknown, encodingArg?: unknown, cb?: unknown) => {
+      if (!decided) initCompressor();
+      if (compressor) {
+        return compressor.write(
+          chunk as Uint8Array | string,
+          encodingArg as BufferEncoding,
+          cb as ((error: Error | null | undefined) => void) | undefined,
+        );
+      }
+      return origWrite(chunk as Uint8Array | string, encodingArg as BufferEncoding, cb as never);
+    }) as Response['write'];
+
+    res.end = ((chunk?: unknown, encodingArg?: unknown, cb?: unknown) => {
+      if (!decided) {
+        // Skip compression for tiny single-shot responses (< 1 KB)
+        const byteLen =
+          typeof chunk === 'string'
+            ? Buffer.byteLength(chunk)
+            : Buffer.isBuffer(chunk)
+              ? chunk.length
+              : 0;
+        if (byteLen > 0 && byteLen < 1024) {
+          decided = true;
+          return origEnd(chunk as never, encodingArg as never, cb as never);
+        }
+        initCompressor();
+      }
+      if (compressor) {
+        if (chunk !== undefined && typeof chunk !== 'function') {
+          compressor.end(chunk as Uint8Array | string, encodingArg as BufferEncoding);
+        } else {
+          compressor.end();
+        }
+        return res;
+      }
+      return origEnd(chunk as never, encodingArg as never, cb as never);
+    }) as Response['end'];
+
+    return next();
+  };
+}
+
 function createRateLimiter(windowMs: number, maxRequests: number) {
   const buckets = new Map<string, number[]>();
   const cleanupTimer = setInterval(() => {
@@ -105,10 +210,10 @@ function createRateLimiter(windowMs: number, maxRequests: number) {
   cleanupTimer.unref();
 
   return (req: Request, res: Response, next: NextFunction) => {
-    const clientIp = (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
+    const clientKey = anonymizeClientKey(req);
     const now = Date.now();
     const cutoff = now - windowMs;
-    const existing = (buckets.get(clientIp) || []).filter((ts) => ts > cutoff);
+    const existing = (buckets.get(clientKey) || []).filter((ts) => ts > cutoff);
 
     if (existing.length >= maxRequests) {
       const retryAfterSec = Math.max(1, Math.ceil((existing[0] + windowMs - now) / 1000));
@@ -120,7 +225,7 @@ function createRateLimiter(windowMs: number, maxRequests: number) {
     }
 
     existing.push(now);
-    buckets.set(clientIp, existing);
+    buckets.set(clientKey, existing);
     return next();
   };
 }
@@ -168,7 +273,20 @@ function isAllowedApiOrigin(originHeader: string, req: Request): boolean {
   return false;
 }
 
-function buildContentSecurityPolicy(): string {
+const SAFE_HOST_REGEX = /^[a-z0-9.-]+(?::\d{1,5})?$/i;
+
+function isLocalHostname(hostValue: string): boolean {
+  const hostOnly = hostValue.split(':')[0].toLowerCase();
+  return (
+    !hostOnly ||
+    hostOnly === 'localhost' ||
+    hostOnly === '127.0.0.1' ||
+    hostOnly === '::1' ||
+    hostOnly.endsWith('.local')
+  );
+}
+
+function buildContentSecurityPolicy(upgradeHttps: boolean): string {
   const directives = [
     "default-src 'self'",
     "base-uri 'self'",
@@ -184,6 +302,9 @@ function buildContentSecurityPolicy(): string {
     "manifest-src 'self'",
     "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com",
   ];
+  if (upgradeHttps) {
+    directives.push('upgrade-insecure-requests');
+  }
   return directives.join('; ');
 }
 
@@ -206,25 +327,62 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  const cspHeader = buildContentSecurityPolicy();
+  const cspHttp = buildContentSecurityPolicy(false);
+  const cspHttps = buildContentSecurityPolicy(true);
 
-  // Strict Security Headers (compatible with iframe preview, PWA, and Firebase Auth)
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('Content-Security-Policy', cspHeader);
+  // Enforce HTTPS on public origins + apply strict security headers
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const localHost = isLocalHostname(rawHost);
+
+    // Redirect plain HTTP requests to HTTPS on non-local hosts (host validated against open-redirect)
+    if (
+      !localHost &&
+      forwardedProto === 'http' &&
+      SAFE_HOST_REGEX.test(rawHost) &&
+      req.path !== '/api/health'
+    ) {
+      const safePath = req.originalUrl.startsWith('/') ? req.originalUrl : '/';
+      return res.redirect(301, `https://${rawHost}${safePath}`);
+    }
+
+    const isHttpsRequest = req.secure || forwardedProto === 'https';
+    // Hide origin/server fingerprint headers & enforce strict SSL + privacy headers
+    res.removeHeader('X-Powered-By');
+    res.removeHeader('Server');
+    res.setHeader('Content-Security-Policy', isHttpsRequest || (isProd && !localHost) ? cspHttps : cspHttp);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader('X-Download-Options', 'noopen');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader(
+      'Referrer-Policy',
+      req.path.startsWith('/api') || req.path.startsWith('/invoice')
+        ? 'no-referrer'
+        : 'strict-origin-when-cross-origin',
+    );
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), interest-cohort=()');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Origin-Agent-Cluster', '?1');
     res.setHeader('X-XSS-Protection', '0');
-    if (isProd) {
+    if (req.path.startsWith('/api') || req.path.startsWith('/invoice')) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
+    if ((isHttpsRequest || isProd) && !localHost) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
     }
-    next();
+    return next();
   });
+
+  // High-speed Brotli / Gzip response compression (cuts JS/CSS/JSON payloads by ~70%)
+  app.use(createCompressionMiddleware());
 
   // Cyber-Attack Shield Middleware: blocks traversal, null bytes, scanner probes, oversized URLs, & XSS probes
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -270,7 +428,14 @@ async function startServer() {
     return next();
   });
 
-  app.use(express.json({ limit: '256kb' }));
+  app.use(
+    express.json({
+      limit: '256kb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+      },
+    }),
+  );
 
   // Malformed JSON & Prototype Pollution Guard on request body
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
@@ -287,8 +452,13 @@ async function startServer() {
     return next();
   });
 
-  // Strict same-origin / allowlisted CORS policy + read-only HTTP method enforcement for API endpoints
+  const POST_ALLOWED_API_PATHS = new Set(['/api/payments/validate-intent']);
+
+  // Strict same-origin / allowlisted CORS policy + explicit HTTP method allowlist for API endpoints
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const fullApiPath = `/api${req.path}`;
+    const allowsPost = POST_ALLOWED_API_PATHS.has(fullApiPath);
+    const allowedMethods = allowsPost ? 'GET, POST, HEAD, OPTIONS' : 'GET, HEAD, OPTIONS';
     const origin = req.headers.origin;
     if (origin) {
       if (!isAllowedApiOrigin(origin, req)) {
@@ -296,15 +466,17 @@ async function startServer() {
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', allowedMethods);
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       res.setHeader('Access-Control-Max-Age', '600');
     }
     if (req.method === 'OPTIONS') {
       return res.status(204).end();
     }
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.setHeader('Allow', 'GET, HEAD, OPTIONS');
+    const isMethodAllowed =
+      req.method === 'GET' || req.method === 'HEAD' || (allowsPost && req.method === 'POST');
+    if (!isMethodAllowed) {
+      res.setHeader('Allow', allowedMethods);
       return res.status(405).json({ ok: false, error: 'Method not allowed on this endpoint.' });
     }
     return next();
@@ -313,6 +485,146 @@ async function startServer() {
   // High-concurrency read rate limiter (600 req/min/IP supports 100+ simultaneous users on shared Wi-Fi while stopping floods)
   const apiReadLimiter = createRateLimiter(60_000, 600);
   app.use('/api', apiReadLimiter);
+
+  const UPI_ID_REGEX = /^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/i;
+  const sanitizeUpiParamText = (raw: unknown, maxLen = 60): string =>
+    String(raw ?? '')
+      .replace(/[^a-zA-Z0-9\s._/-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+
+  // Backend amount & UPI intent validator (builds canonical URL-encoded NPCI UPI URI + idempotency key)
+  app.post('/api/payments/validate-intent', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const publicToken = typeof body.publicToken === 'string' ? body.publicToken.trim() : '';
+      let upiId =
+        typeof body.upiId === 'string' ? body.upiId.trim().replace(/\s+/g, '').toLowerCase() : '';
+      let businessName = sanitizeUpiParamText(body.businessName, 50);
+      let invoiceNumber = sanitizeUpiParamText(body.invoiceNumber, 40);
+      const rawMaxCandidate = body.maxBalance ?? body.pendingBalance ?? body.maxAmount;
+      const parsedMax =
+        rawMaxCandidate !== undefined && rawMaxCandidate !== null && rawMaxCandidate !== ''
+          ? Number(rawMaxCandidate)
+          : NaN;
+      let maxBalance =
+        Number.isFinite(parsedMax) && parsedMax >= 0
+          ? Math.round(parsedMax * 100) / 100
+          : undefined;
+      let upiEnabled = body.upiEnabled !== false;
+
+      // When publicToken is provided, authoritatively validate against Firestore invoice record
+      if (publicToken) {
+        if (!PUBLIC_TOKEN_REGEX.test(publicToken)) {
+          return res.status(400).json({ ok: false, error: 'Invalid invoice reference token.' });
+        }
+        const fsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          FIREBASE_PROJECT_ID,
+        )}/databases/${encodeURIComponent(
+          FIRESTORE_DATABASE_ID,
+        )}/documents/publicInvoices/${encodeURIComponent(publicToken)}`;
+        const fsResp = await fetch(fsUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (!fsResp.ok) {
+          return res
+            .status(fsResp.status === 404 ? 404 : 502)
+            .json({ ok: false, error: 'Invoice could not be verified on the server.' });
+        }
+        const rawDoc = (await fsResp.json()) as { fields?: Record<string, Record<string, unknown>> };
+        const inv = decodeFirestoreDocument(rawDoc);
+        if (inv.revoked === true) {
+          return res.status(410).json({ ok: false, error: 'Invoice link has been revoked.' });
+        }
+        const invStatus = String(inv.paymentStatus || '').toLowerCase();
+        if (invStatus === 'paid' || invStatus === 'cancelled' || invStatus === 'refunded') {
+          return res
+            .status(409)
+            .json({ ok: false, error: `Invoice is already marked ${invStatus.toUpperCase()}.` });
+        }
+        if (inv.upiEnabled === false) {
+          upiEnabled = false;
+        }
+        const serverDue = Math.max(0, Math.round(Number(inv.pendingBalance ?? 0) * 100) / 100);
+        maxBalance = serverDue;
+        if (!upiId && typeof inv.upiId === 'string') {
+          upiId = inv.upiId.trim().replace(/\s+/g, '').toLowerCase();
+        }
+        if (!businessName && typeof inv.businessName === 'string') {
+          businessName = sanitizeUpiParamText(inv.businessName, 50);
+        }
+        if (!invoiceNumber && typeof inv.invoiceNumber === 'string') {
+          invoiceNumber = sanitizeUpiParamText(inv.invoiceNumber, 40);
+        }
+      }
+
+      if (!upiEnabled) {
+        return res.status(403).json({
+          ok: false,
+          code: 'UPI_DISABLED',
+          error: 'UPI payments are currently disabled by the business owner.',
+        });
+      }
+
+      if (!upiId || !UPI_ID_REGEX.test(upiId)) {
+        return res.status(400).json({
+          ok: false,
+          code: 'INVALID_UPI_ID',
+          error: 'Valid business UPI ID is not configured.',
+        });
+      }
+
+      const rawAmount = Number(body.amount);
+      const normalizedAmount = Number.isFinite(rawAmount) ? Math.round(rawAmount * 100) / 100 : 0;
+      if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0 || normalizedAmount > 10_000_000) {
+        return res.status(400).json({
+          ok: false,
+          code: 'INVALID_AMOUNT',
+          error: 'Payment amount must be a valid positive amount in INR.',
+        });
+      }
+
+      if (typeof maxBalance === 'number' && normalizedAmount > Number((maxBalance + 0.01).toFixed(2))) {
+        return res.status(400).json({
+          ok: false,
+          code: 'EXCEEDS_BALANCE',
+          error: `Payment amount (₹${normalizedAmount.toFixed(2)}) exceeds pending balance (₹${maxBalance.toFixed(2)}).`,
+        });
+      }
+
+      const safeBizName = businessName || 'Usha Cement Work';
+      const safeRef = invoiceNumber ? `Invoice ${invoiceNumber}` : 'Invoice Payment';
+      const formattedAmount = normalizedAmount.toFixed(2);
+      const query = [
+        `pa=${encodeURIComponent(upiId).replace(/%40/g, '@')}`,
+        `pn=${encodeURIComponent(safeBizName)}`,
+        `am=${encodeURIComponent(formattedAmount)}`,
+        'cu=INR',
+        `tn=${encodeURIComponent(safeRef)}`,
+      ].join('&');
+
+      const idempotencyKey = `upi_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+      return res.json({
+        ok: true,
+        upiUri: `upi://pay?${query}`,
+        amount: normalizedAmount,
+        formattedAmount,
+        currency: 'INR',
+        invoiceReference: safeRef,
+        idempotencyKey,
+        verificationMode: 'manual_owner',
+      });
+    } catch {
+      return res.status(500).json({
+        ok: false,
+        error: 'Unable to validate payment request right now. Please retry.',
+      });
+    }
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -470,6 +782,36 @@ async function startServer() {
         const rawDoc = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
         const invoice = decodeFirestoreDocument(rawDoc);
 
+        const rawUpiId =
+          typeof invoice.upiId === 'string'
+            ? invoice.upiId.trim().replace(/\s+/g, '').toLowerCase()
+            : '';
+        const upiEnabled = invoice.upiEnabled !== false;
+        const dueBal = Math.max(0, Number(invoice.pendingBalance ?? 0));
+        const invPayStatus = String(invoice.paymentStatus || '').toLowerCase();
+        const isPayableDue =
+          upiEnabled &&
+          invPayStatus !== 'paid' &&
+          invPayStatus !== 'cancelled' &&
+          invPayStatus !== 'refunded' &&
+          dueBal > 0.01;
+        const validUpiHandle = UPI_ID_REGEX.test(rawUpiId);
+        // Expose business UPI ID strictly on active payable DUE invoices so customers can copy/pay; strip once paid or disabled
+        invoice.upiEnabled = upiEnabled;
+        invoice.upiId = isPayableDue && validUpiHandle ? rawUpiId : '';
+        invoice.hasUpiPay = isPayableDue && validUpiHandle;
+        invoice.isMerchantUpi =
+          validUpiHandle &&
+          (/^q\d{6,}@(ybl|ibl|axl)$/i.test(rawUpiId) ||
+            /^paytmqr[a-z0-9]+@paytm$/i.test(rawUpiId) ||
+            /^bharatpe[._-]?[a-z0-9]*@/i.test(rawUpiId) ||
+            /^gpay-\d+@/i.test(rawUpiId) ||
+            /@okbiz(axis|icici|hdfcbank|sbi)$/i.test(rawUpiId) ||
+            /^(merchant|vyapar|ezepay|pinelabs|razorpay|cashfree|bqr|mpos|pos)[._-]/i.test(
+              rawUpiId,
+            ) ||
+            /@(fbpe|yesg|pingpay|mairtel)$/i.test(rawUpiId));
+
         if (invoice.revoked === true) {
           return {
             status: 410,
@@ -520,6 +862,96 @@ async function startServer() {
 
     const result = await fetchPublicInvoice(rawToken);
     return res.status(result.status).json(result.body);
+  });
+
+  // Universal Android UPI Intent launcher for due customer invoices (supports full or partial amount, no single app hardcoded)
+  app.get('/api/pay/:token', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const rawToken = typeof req.params.token === 'string' ? req.params.token.trim() : '';
+    if (!PUBLIC_TOKEN_REGEX.test(rawToken)) {
+      return res.status(400).send('Invalid payment link.');
+    }
+
+    try {
+      const cached = await fetchPublicInvoice(rawToken);
+      if (cached.status !== 200 || !cached.body.ok || !cached.body.invoice) {
+        return res.redirect(302, `/invoice/${encodeURIComponent(rawToken)}`);
+      }
+
+      const invoice = cached.body.invoice as Record<string, unknown>;
+      const due = Math.max(0, Number(invoice.pendingBalance ?? 0));
+      const status = String(invoice.paymentStatus || '').toLowerCase();
+      const rawUpi =
+        typeof invoice.upiId === 'string'
+          ? invoice.upiId.trim().replace(/\s+/g, '').toLowerCase()
+          : '';
+      const validUpi = UPI_ID_REGEX.test(rawUpi);
+
+      if (
+        invoice.revoked === true ||
+        invoice.upiEnabled === false ||
+        status === 'paid' ||
+        status === 'cancelled' ||
+        status === 'refunded' ||
+        due <= 0.01 ||
+        !validUpi
+      ) {
+        return res.redirect(302, `/invoice/${encodeURIComponent(rawToken)}`);
+      }
+
+      const requestedAmt = Number(req.query.am);
+      const payAmount =
+        Number.isFinite(requestedAmt) && requestedAmt > 0 && requestedAmt <= due + 0.01
+          ? Math.min(due, Math.round(requestedAmt * 100) / 100)
+          : Math.round(due * 100) / 100;
+
+      const safeMode = String(req.query.mode || '').toLowerCase() === 'safe';
+      const targetApp = String(req.query.app || '').toLowerCase();
+      const amt = payAmount.toFixed(2);
+      const payeePersonName = sanitizeUpiParamText(
+        invoice.upiName || invoice.businessName || 'Usha Cement Work',
+        50,
+      );
+      const rawBillNo = String(invoice.invoiceNumber || '').trim();
+      const invNote = sanitizeUpiParamText(
+        rawBillNo ? `Bill ${rawBillNo}` : 'Bill Payment',
+        60,
+      );
+      const trRef = rawBillNo.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 35);
+      const query = safeMode
+        ? [
+            `pa=${encodeURIComponent(rawUpi)}`,
+            `pn=${encodeURIComponent(payeePersonName)}`,
+            'cu=INR',
+          ].join('&')
+        : [
+            `pa=${encodeURIComponent(rawUpi)}`,
+            `pn=${encodeURIComponent(payeePersonName)}`,
+            `tn=${encodeURIComponent(invNote)}`,
+            `am=${encodeURIComponent(amt)}`,
+            ...(trRef ? [`tr=${encodeURIComponent(trRef)}`] : []),
+            'cu=INR',
+          ].join('&');
+
+      const scheme = targetApp === 'phonepe' ? 'phonepe' : 'upi';
+      return res.redirect(302, `${scheme}://pay?${query}`);
+    } catch {
+      return res.redirect(302, `/invoice/${encodeURIComponent(rawToken)}`);
+    }
+  });
+
+  // Serve lightweight notification Service Worker script cleanly with no-cache headers
+  app.get('/sw-notifications.js', (_req: Request, res: Response) => {
+    const swFile = path.resolve(__dirname, isProd ? 'dist' : 'public', 'sw-notifications.js');
+    const fallbackSw = path.resolve(__dirname, 'public', 'sw-notifications.js');
+    const target = fs.existsSync(swFile) ? swFile : fallbackSw;
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Service-Worker-Allowed', '/');
+    if (fs.existsSync(target)) {
+      return res.sendFile(target);
+    }
+    return res.status(404).end();
   });
 
   if (!isProd) {
@@ -651,7 +1083,9 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
     app.use(
       express.static(distDir, {
         dotfiles: 'deny',
-        maxAge: '1d',
+        etag: true,
+        lastModified: true,
+        maxAge: '7d',
         setHeaders(res, filePath) {
           if (filePath.endsWith('index.html')) {
             res.setHeader('Cache-Control', 'no-cache');
@@ -661,6 +1095,11 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
           } else if (filePath.endsWith('manifest.webmanifest')) {
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
             res.setHeader('Cache-Control', 'public, max-age=3600');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`) && /\.(?:js|css|woff2?)$/i.test(filePath)) {
+            // Vite content-hashed bundles are safe for 1-year immutable browser caching
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(?:png|jpe?g|webp|svg|ico|mp4)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
           }
         },
       }),
@@ -676,7 +1115,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Usha Cement Work hardened server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Usha Cement Work hardened SSL & speed server listening on port ${PORT}`);
   });
 }
 

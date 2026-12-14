@@ -18,7 +18,6 @@ import {
   MessageSquare,
   Phone,
   Printer,
-  QrCode,
   Receipt,
   Share2,
   Smartphone,
@@ -58,10 +57,16 @@ import {
   printViaBluetooth,
   printViaWebUsb,
 } from '../utils/thermalPrint';
-import { buildUpiPaymentLinks } from '../utils/upi';
+import {
+  buildUpiPaymentLinks,
+  normalizeUpiId,
+  watchForNoUpiApp,
+} from '../utils/upi';
 import { BarcodeGraphic } from './BarcodeGraphic';
+import { BrandedA4Invoice } from './BrandedA4Invoice';
 import { PublicInvoicePortal } from './PublicInvoicePortal';
 import { SafeImage } from './SafeImage';
+import { UpiPaymentModal } from './UpiPaymentModal';
 
 interface ThermalReceiptModalProps {
   bill: Bill | null;
@@ -135,8 +140,9 @@ export function ThermalReceiptModal({
   const [waMode, setWaMode] = useState<'thankyou' | 'itemized'>('thankyou');
   const [showWaPreview, setShowWaPreview] = useState(false);
   const [renderingPng, setRenderingPng] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<'wa' | 'link' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'wa' | 'link' | 'upi' | 'amount' | null>(null);
   const [printMenuOpen, setPrintMenuOpen] = useState(false);
+  const [upiModalOpen, setUpiModalOpen] = useState(false);
 
   // Live reactive bill from context so marking paid updates receipt & A4 preview immediately
   const liveBill = bill ? bills.find((b) => b.id === bill.id) || bill : null;
@@ -175,16 +181,36 @@ export function ThermalReceiptModal({
   const ownerName = resolveOwnerName(business?.proprietor, lang);
   const bizAddress = resolveAddress(business?.address, lang);
 
+  const upiEnabled = upiSettings?.upiEnabled !== false;
+  const cleanUpiId = normalizeUpiId(upiSettings?.upiId);
+
   const upiLinks = useMemo(() => {
-    if (!liveBill || !isDueBill || !upiSettings?.upiId?.trim()) {
+    if (!liveBill || !isDueBill || !upiEnabled || !cleanUpiId) {
       return buildUpiPaymentLinks({ upiId: '' });
     }
     return buildUpiPaymentLinks({
-      upiId: upiSettings.upiId,
+      upiId: cleanUpiId,
+      businessName: upiSettings?.businessName || resolveCompanyName(business?.name, 'en'),
+      payeeName: upiSettings?.accountHolderName || resolveOwnerName(business?.proprietor, 'en'),
       amount: liveBill.pendingBalance,
+      invoiceNumber: liveBill.billNumber,
       note: `Bill ${liveBill.billNumber}`,
+      transactionRef: liveBill.billNumber,
     });
-  }, [isDueBill, liveBill, upiSettings?.upiId]);
+  }, [
+    business?.name,
+    business?.proprietor,
+    cleanUpiId,
+    isDueBill,
+    liveBill,
+    upiEnabled,
+    upiSettings?.accountHolderName,
+    upiSettings?.businessName,
+  ]);
+
+  const activeReceiptQrUri = upiLinks.qrUri;
+  const activeReceiptPhonePeUri = upiLinks.phonePeUrl;
+  const activeReceiptLaunchUri = upiLinks.androidIntentUrl || upiLinks.genericUpiUrl;
 
   useEffect(() => {
     if (!liveBill) return;
@@ -196,11 +222,12 @@ export function ThermalReceiptModal({
 
     if (upiSettings?.activeMode === 'uploaded' && upiSettings?.uploadedQrDataUrl) {
       setQrDataUrl(upiSettings.uploadedQrDataUrl);
-    } else if (upiLinks.qrUri) {
-      QRCode.toDataURL(upiLinks.qrUri, {
-        width: 220,
-        margin: 1,
+    } else if (activeReceiptQrUri) {
+      QRCode.toDataURL(activeReceiptQrUri, {
+        width: 280,
+        margin: 3,
         errorCorrectionLevel: 'M',
+        color: { dark: '#000000', light: '#FFFFFF' },
       })
         .then((url) => {
           if (active) setQrDataUrl(url);
@@ -225,10 +252,10 @@ export function ThermalReceiptModal({
       active = false;
     };
   }, [
+    activeReceiptQrUri,
     isDueBill,
     lang,
     liveBill,
-    upiLinks.qrUri,
     upiSettings?.activeMode,
     upiSettings?.uploadedQrDataUrl,
   ]);
@@ -333,14 +360,15 @@ export function ThermalReceiptModal({
   const isDue = isDueBill;
   const showLogo = businessSettings?.showThermalLogo ?? true;
   const showQr = (businessSettings?.showQrCode ?? true) && isDue;
-  const cleanUpiId = upiLinks.cleanUpiId;
-  const phonePeUrl = upiLinks.phonePeUrl;
-  const genericUpiUrl = upiLinks.genericUpiUrl;
   const verifyCode =
     liveBill.verificationBarcode ||
     `UCPUCW${liveBill.billNumber.replace(/\D/g, '') || '0001'}`;
 
-  const handleCopy = async (text: string, key: 'wa' | 'link', successMsg: string) => {
+  const handleCopy = async (
+    text: string,
+    key: 'wa' | 'link' | 'upi' | 'amount',
+    successMsg: string,
+  ) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
@@ -591,6 +619,20 @@ export function ThermalReceiptModal({
     }
   };
 
+  const handleReceiptUpiAnchorClick = () => {
+    watchForNoUpiApp(() => {
+      pushToast({
+        type: 'info',
+        title: tr(lang, 'No UPI app opened', 'UPI యాప్ తెరుచుకోలేదు'),
+        message: tr(
+          lang,
+          'Scan the QR code from a phone or tap Pay by UPI to copy UPI ID & amount.',
+          'ఫోన్‌తో QR స్కాన్ చేయండి లేదా UPI ID & మొత్తం కాపీ చేయండి.',
+        ),
+      });
+    }, 2200);
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-start sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto">
       <div className="max-w-3xl w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden my-auto">
@@ -832,6 +874,17 @@ export function ThermalReceiptModal({
               )}
             </button>
 
+            {isDue && upiEnabled && (
+              <button
+                type="button"
+                onClick={() => setUpiModalOpen(true)}
+                className="py-2.5 px-3.5 rounded-xl bg-[#0A2240] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span>{tr(lang, 'Pay by UPI', 'UPI చెల్లించు')}</span>
+              </button>
+            )}
+
             {isDue && (
               <button
                 type="button"
@@ -839,7 +892,7 @@ export function ThermalReceiptModal({
                 className="py-2.5 px-3.5 rounded-xl bg-[#5F259F] hover:opacity-95 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <Share2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{tr(lang, 'Share PhonePe / UPI Pay Link', 'PhonePe / UPI పే లింక్ షేర్')}</span>
+                <span>{tr(lang, 'Share UPI Pay Link', 'UPI పే లింక్ షేర్')}</span>
               </button>
             )}
 
@@ -1083,96 +1136,373 @@ export function ThermalReceiptModal({
 
           {/* Live Document Preview Area */}
           {previewTab === 'a4' ? (
-            <div className="rounded-2xl border border-[#EAE2D7] dark:border-slate-700 bg-white text-slate-900 shadow-sm overflow-hidden print-only-area">
-              {/* Navy/Gold A4 Invoice Header */}
-              <div className="bg-[#0A2240] text-white p-4 sm:p-5 space-y-3 border-b-4 border-[#D4AF37]">
-                <div className="flex items-start gap-3.5">
-                  <SafeImage
-                    src={business?.logoUrl || COMPANY_LOGO_URL}
-                    alt={bizName}
-                    className="w-14 h-14 rounded-2xl object-cover border-2 border-[#D4AF37] bg-white shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <h4 className="text-base sm:text-lg font-bold font-display leading-snug">
-                      {bizName}
-                    </h4>
-                    <p className="text-xs text-slate-200 mt-0.5">
-                      {tr(lang, 'Prop:', 'ప్రొప్రైటర్:')} {ownerName}
-                      {business?.phone ? ` · ${tr(lang, 'Ph:', 'ఫోన్:')} ${business.phone}` : ''}
-                    </p>
-                    {bizAddress && (
-                      <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">{bizAddress}</p>
+            <>
+              {/* Normal On-Screen Owner Bill Preview */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white text-slate-900 overflow-hidden shadow-sm no-print">
+                {/* Navy Header */}
+                <div className="bg-[#0A2240] text-white p-4 sm:p-5 space-y-4">
+                  <div className="flex items-start gap-3.5">
+                    {showLogo && (
+                      <div className="w-14 h-14 rounded-2xl bg-white p-1 shrink-0 shadow-sm overflow-hidden flex items-center justify-center">
+                        <SafeImage
+                          src={business?.logoUrl || COMPANY_LOGO_URL}
+                          alt={bizName}
+                          loading="eager"
+                          className="w-full h-full object-contain rounded-xl"
+                        />
+                      </div>
                     )}
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-base sm:text-lg font-extrabold leading-snug tracking-tight text-white">
+                        {bizName}
+                      </h3>
+                      <p className="text-xs text-slate-200 mt-1">
+                        {tr(lang, 'Prop:', 'ప్రొప్రైటర్:')} {ownerName}
+                        {business?.phone ? ` · ${tr(lang, 'Ph:', 'ఫోన్:')} ${business.phone}` : ''}
+                      </p>
+                      {bizAddress && (
+                        <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                          {bizAddress}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-white/15 flex items-end justify-between gap-4">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-sky-300">
+                        {tr(lang, 'INVOICE', 'ఇన్‌వాయిస్')}
+                      </p>
+                      <p className="text-xl font-extrabold text-white tracking-tight mt-0.5">
+                        {liveBill.billNumber}
+                      </p>
+                      <p className="text-[11px] text-slate-300 mt-0.5">
+                        {formatDateTime(liveBill.createdAt)}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-amber-300">
+                        {tr(lang, 'BILL TOTAL', 'మొత్తం బిల్')}
+                      </p>
+                      <p className="text-2xl font-extrabold text-amber-300 font-mono-num mt-0.5">
+                        {formatCurrency(liveBill.grandTotal)}
+                      </p>
+                      <p
+                        className={`text-[11px] font-bold mt-0.5 ${
+                          isDue ? 'text-amber-200' : 'text-emerald-300'
+                        }`}
+                      >
+                        {isDue
+                          ? `${tr(lang, 'Due:', 'బాకీ:')} ${formatCurrency(liveBill.pendingBalance)}`
+                          : tr(lang, 'Paid in Full', 'పూర్తిగా చెల్లించబడింది')}
+                      </p>
+                    </div>
                   </div>
                 </div>
-                <div className="pt-2 border-t border-white/10 flex flex-wrap items-end justify-between gap-2">
-                  <div>
-                    <p className="text-[11px] uppercase tracking-wider text-cyan-300 font-bold">
-                      {tr(lang, 'INVOICE', 'ఇన్‌వాయిస్')}
-                    </p>
-                    <p className="text-base sm:text-lg font-extrabold font-mono-num">
-                      {liveBill.billNumber}
-                    </p>
+
+                {/* Body with Centered Watermark */}
+                <div className="relative p-4 sm:p-5 bg-white">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-0"
+                  >
+                    <img
+                      src={WATERMARK_EMBLEM_URL}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      className="w-64 max-w-[78%] h-auto object-contain opacity-[0.08]"
+                    />
                   </div>
-                  <p className="text-xs text-slate-300">{formatDateTime(liveBill.createdAt)}</p>
+
+                  <div className="relative z-10 space-y-4">
+                    {/* Customer & Mode / Status */}
+                    <div className="flex items-start justify-between gap-4 pb-3.5 border-b border-slate-200">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          {tr(lang, 'Billed To', 'కస్టమర్')}
+                        </p>
+                        <p className="text-sm sm:text-base font-bold text-[#0A2240] mt-0.5">
+                          {resolveCustomerName(liveBill.customerName, lang)}
+                        </p>
+                        {liveBill.customerMobile && (
+                          <p className="text-xs text-slate-600 font-mono-num mt-0.5">
+                            {liveBill.customerMobile}
+                          </p>
+                        )}
+                        {liveBill.customerAddress && (
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {liveBill.customerAddress}
+                          </p>
+                        )}
+                      </div>
+                      <div className="text-right text-xs space-y-1 shrink-0">
+                        <p className="text-slate-600">
+                          {tr(lang, 'Mode:', 'విధానం:')}{' '}
+                          <strong className="text-[#0A2240]">
+                            {translatePaymentMethod(liveBill.paymentMethod, lang)}
+                          </strong>
+                        </p>
+                        <p className="text-slate-600">
+                          {tr(lang, 'Status:', 'స్థితి:')}{' '}
+                          <strong
+                            className={
+                              isDue
+                                ? 'text-amber-700'
+                                : liveBill.billStatus === 'cancelled' ||
+                                    liveBill.paymentStatus === 'refunded'
+                                  ? 'text-rose-700'
+                                  : 'text-emerald-700'
+                            }
+                          >
+                            {translateStatus(liveBill.paymentStatus, lang).toUpperCase()}
+                          </strong>
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Item Cards */}
+                    <div className="space-y-2">
+                      {items.map((it, idx) => {
+                        const matchedProduct = products.find((p) => p.id === it.productId);
+                        const itemTitle = resolveProductName(
+                          {
+                            productId: it.productId,
+                            productCode: it.productCode,
+                            productName: it.productName,
+                          },
+                          products,
+                          lang,
+                        );
+                        const varTitle = it.variantLabel
+                          ? ` (${translateVariant(it.variantLabel, lang)})`
+                          : '';
+                        return (
+                          <div
+                            key={it.id}
+                            className="rounded-xl border border-slate-200 bg-white/90 px-3 py-2.5 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              {matchedProduct?.imageUrl ? (
+                                <SafeImage
+                                  src={matchedProduct.imageUrl}
+                                  alt={itemTitle}
+                                  loading="lazy"
+                                  className="w-11 h-11 rounded-lg object-cover border border-slate-200 shrink-0"
+                                />
+                              ) : (
+                                <div className="w-11 h-11 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-xs font-bold text-slate-500 shrink-0">
+                                  {idx + 1}
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-sm font-bold text-[#0A2240] leading-snug">
+                                  {idx + 1}. {itemTitle}
+                                  {varTitle && (
+                                    <span className="font-medium text-slate-500">{varTitle}</span>
+                                  )}
+                                </p>
+                                <p className="text-xs text-slate-500 font-mono-num mt-0.5">
+                                  {it.quantity} × {formatCurrency(it.unitPrice)}
+                                  {it.discount > 0
+                                    ? ` · -${formatCurrency(it.discount)}`
+                                    : ''}
+                                </p>
+                              </div>
+                            </div>
+                            <p className="text-sm font-extrabold text-[#0A2240] font-mono-num shrink-0">
+                              {formatCurrency(it.lineTotal)}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Conditional Due QR Box OR Amount Paid Banner */}
+                    {isDue ? (
+                      upiEnabled && showQr && (
+                        <div className="rounded-2xl border border-amber-300 bg-amber-50/75 p-4 space-y-3.5">
+                          <div className="flex items-center gap-4">
+                            {qrDataUrl && (
+                              <div className="w-28 h-28 rounded-xl bg-white p-1.5 border border-amber-200 shadow-xs shrink-0 flex items-center justify-center">
+                                <img
+                                  src={qrDataUrl}
+                                  alt={tr(lang, 'UPI Payment QR', 'యూపీఐ చెల్లింపు QR')}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="w-full h-full object-contain"
+                                />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="text-lg font-extrabold text-amber-900 font-mono-num leading-tight">
+                                {tr(lang, 'Due Balance:', 'బాకీ మొత్తం:')}{' '}
+                                {formatCurrency(liveBill.pendingBalance)}
+                              </p>
+                              <p className="text-xs text-amber-800 mt-1 leading-snug">
+                                {tr(
+                                  lang,
+                                  'Scan QR with PhonePe / GPay / Any UPI',
+                                  'PhonePe / GPay / ఏదైనా UPI తో QR స్కాన్ చేయండి',
+                                )}
+                              </p>
+                              {upiLinks.payeeName && (
+                                <p className="text-[11px] font-semibold text-amber-900/80 uppercase truncate mt-1">
+                                  {upiLinks.payeeName}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            {activeReceiptPhonePeUri ? (
+                              <a
+                                href={activeReceiptPhonePeUri}
+                                onClick={handleReceiptUpiAnchorClick}
+                                className="min-h-[42px] px-3 py-2 rounded-xl bg-[#5F259F] hover:bg-[#4E1D84] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 text-center"
+                              >
+                                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                                <span>{tr(lang, 'Pay via PhonePe', 'PhonePe లో చెల్లించండి')}</span>
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setUpiModalOpen(true)}
+                                className="min-h-[42px] px-3 py-2 rounded-xl bg-[#5F259F] hover:bg-[#4E1D84] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                                <span>{tr(lang, 'Pay via PhonePe', 'PhonePe లో చెల్లించండి')}</span>
+                              </button>
+                            )}
+
+                            {activeReceiptLaunchUri ? (
+                              <a
+                                href={activeReceiptLaunchUri}
+                                onClick={handleReceiptUpiAnchorClick}
+                                className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0A2240] hover:bg-[#143461] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 text-center"
+                              >
+                                <span>{tr(lang, 'Pay Any UPI App', 'ఏదైనా UPI యాప్')}</span>
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setUpiModalOpen(true)}
+                                className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0A2240] hover:bg-[#143461] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <span>{tr(lang, 'Pay Any UPI App', 'ఏదైనా UPI యాప్')}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    ) : (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3.5 flex items-center gap-3">
+                        <CheckCircle2 className="w-8 h-8 text-emerald-600 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-extrabold text-emerald-800 tracking-wide">
+                            {tr(lang, 'AMOUNT PAID', 'మొత్తం చెల్లించబడింది')}
+                          </p>
+                          <p className="text-xs font-semibold text-emerald-700 font-mono-num mt-0.5">
+                            {tr(lang, 'Paid', 'చెల్లించినది')}{' '}
+                            {formatCurrency(liveBill.amountPaid || liveBill.grandTotal)} ·{' '}
+                            {translatePaymentMethod(liveBill.paymentMethod, lang)}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Totals Summary */}
+                    <div className="pt-2 border-t border-slate-200 space-y-1.5 text-xs sm:text-sm">
+                      <div className="flex justify-between text-slate-600">
+                        <span>{tr(lang, 'Subtotal', 'సబ్‌టోటల్')}</span>
+                        <span className="font-mono-num font-medium">
+                          {formatCurrency(liveBill.subtotal)}
+                        </span>
+                      </div>
+                      {liveBill.discountAmount > 0 && (
+                        <div className="flex justify-between text-emerald-700">
+                          <span>{tr(lang, 'Discount', 'డిస్కౌంట్')}</span>
+                          <span className="font-mono-num font-medium">
+                            -{formatCurrency(liveBill.discountAmount)}
+                          </span>
+                        </div>
+                      )}
+                      {(liveBill.labourCharge || 0) > 0 && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>{tr(lang, 'Labour Charges', 'కూలీ ఛార్జీలు')}</span>
+                          <span className="font-mono-num font-medium">
+                            +{formatCurrency(liveBill.labourCharge)}
+                          </span>
+                        </div>
+                      )}
+                      {(liveBill.autoCharge || 0) > 0 && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>{tr(lang, 'Auto / Transport', 'రవాణా ఛార్జ్')}</span>
+                          <span className="font-mono-num font-medium">
+                            +{formatCurrency(liveBill.autoCharge)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between items-center pt-2 border-t border-slate-200 text-base font-extrabold text-[#0A2240]">
+                        <span>{tr(lang, 'Grand Total', 'మొత్తం బిల్')}</span>
+                        <span className="font-mono-num">
+                          {formatCurrency(liveBill.grandTotal)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-emerald-700 font-bold">
+                        <span>{tr(lang, 'Amount Paid', 'చెల్లించిన మొత్తం')}</span>
+                        <span className="font-mono-num">
+                          {formatCurrency(liveBill.amountPaid)}
+                        </span>
+                      </div>
+                      <div
+                        className={`flex justify-between font-bold ${
+                          isDue ? 'text-rose-700' : 'text-slate-600'
+                        }`}
+                      >
+                        <span>{tr(lang, 'Balance Due', 'బాకీ మొత్తం')}</span>
+                        <span className="font-mono-num">
+                          {formatCurrency(liveBill.pendingBalance)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Barcode & Footer */}
+                    <div className="pt-3 border-t border-slate-200 text-center space-y-1.5">
+                      <BarcodeGraphic
+                        value={verifyCode}
+                        height={44}
+                        showValue
+                        className="mx-auto"
+                      />
+                      <p className="text-[11px] text-slate-500">
+                        {resolveFooterMessage(businessSettings?.footerMessage, lang)}
+                      </p>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div className="relative p-4 sm:p-5 space-y-4">
-                {/* Centered Company Logo Watermark in middle background of A4 Invoice */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-0"
-                >
-                  <img
-                    src={WATERMARK_EMBLEM_URL}
-                    alt=""
-                    className="w-[82%] max-w-[440px] h-auto object-contain mix-blend-multiply opacity-[0.14]"
-                  />
-                </div>
-                <div className="relative z-10 space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-3 border-b border-slate-200 text-xs">
-                  <div>
-                    <p className="text-[10px] font-bold uppercase text-slate-400">
-                      {tr(lang, 'Billed To', 'కస్టమర్')}
-                    </p>
-                    <p className="font-bold text-sm text-slate-900 mt-0.5">
-                      {resolveCustomerName(liveBill.customerName, lang)}
-                    </p>
-                    {liveBill.customerMobile && (
-                      <p className="text-slate-600 font-mono-num">
-                        {tr(lang, 'Mobile:', 'మొబైల్:')} {liveBill.customerMobile}
-                      </p>
-                    )}
-                    {liveBill.customerAddress && (
-                      <p className="text-slate-500">{liveBill.customerAddress}</p>
-                    )}
-                  </div>
-                  <div className="sm:text-right">
-                    <p className="text-[10px] font-bold uppercase text-slate-400">
-                      {tr(lang, 'Payment Summary', 'చెల్లింపు వివరాలు')}
-                    </p>
-                    <p className="mt-0.5">
-                      {tr(lang, 'Mode:', 'విధానం:')}{' '}
-                      <strong>{translatePaymentMethod(liveBill.paymentMethod, lang)}</strong>
-                    </p>
-                    <p>
-                      {tr(lang, 'Status:', 'స్థితి:')}{' '}
-                      <strong className={isDue ? 'text-amber-700' : 'text-emerald-600'}>
-                        {isDue
-                          ? translateStatus(liveBill.paymentStatus, lang).toUpperCase()
-                          : tr(lang, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది')}
-                      </strong>
-                    </p>
-                  </div>
-                </div>
-
-                {/* Clean Product Thumbnail Item Cards */}
-                <div className="space-y-2.5">
-                  {items.map((it, idx) => {
-                    const matchedProd = products.find((p) => p.id === it.productId);
-                    const thumbUrl = it.imageUrl || matchedProd?.imageUrl || '';
-                    const itemTitle = resolveProductName(
+              {/* Branded Poster A4 Design — Shown ONLY at Print Time */}
+              <div className="hidden print-only-area">
+                <BrandedA4Invoice
+                  lang={lang}
+                  businessName={business?.name}
+                  businessProprietor={business?.proprietor}
+                  businessPhone={business?.phone}
+                  businessAddress={bizAddress}
+                  logoUrl={business?.logoUrl || COMPANY_LOGO_URL}
+                  billNumber={liveBill.billNumber}
+                  createdAt={liveBill.createdAt}
+                  customerName={liveBill.customerName}
+                  customerMobile={liveBill.customerMobile}
+                  customerAddress={liveBill.customerAddress}
+                  paymentMethod={liveBill.paymentMethod}
+                  paymentStatus={liveBill.paymentStatus}
+                  billStatus={liveBill.billStatus}
+                  items={items.map((it) => ({
+                    id: it.id,
+                    description: resolveProductName(
                       {
                         productId: it.productId,
                         productCode: it.productCode,
@@ -1180,192 +1510,33 @@ export function ThermalReceiptModal({
                       },
                       products,
                       lang,
-                    );
-                    const varTitle = it.variantLabel
-                      ? ` (${translateVariant(it.variantLabel, lang)})`
-                      : '';
-                    return (
-                      <div
-                        key={it.id}
-                        className="rounded-xl border border-[#EAE2D7] bg-[#FAF7F2]/50 p-3 flex items-center justify-between gap-3"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <SafeImage
-                            src={thumbUrl}
-                            alt={itemTitle}
-                            className="w-11 h-11 rounded-xl object-cover border border-slate-200 bg-slate-100 shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-sm font-bold text-[#0A2240] truncate">
-                              {idx + 1}. {itemTitle}
-                              {varTitle && (
-                                <span className="text-slate-500 font-medium">{varTitle}</span>
-                              )}
-                            </p>
-                            <p className="text-xs text-slate-500 font-mono-num">
-                              {it.quantity} × {formatCurrency(it.unitPrice)}
-                            </p>
-                          </div>
-                        </div>
-                        <span className="text-sm sm:text-base font-extrabold font-mono-num text-[#0A2240] shrink-0">
-                          {formatCurrency(it.lineTotal)}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Payment Status Block: Green AMOUNT PAID (No QR!) OR Warm Amber Due QR */}
-                {!isDue ? (
-                  <div className="p-4 rounded-2xl bg-[#E9F9EF] border border-emerald-200 flex items-center gap-3.5">
-                    <div className="w-10 h-10 rounded-full bg-emerald-100 border-2 border-emerald-600 flex items-center justify-center shrink-0">
-                      <CheckCircle2 className="w-6 h-6 text-emerald-700" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-emerald-800">
-                        {tr(lang, 'AMOUNT PAID', 'చెల్లించిన మొత్తం')}
-                      </p>
-                      <p className="text-xs sm:text-sm font-semibold text-emerald-700 font-mono-num">
-                        {formatCurrency(liveBill.amountPaid || liveBill.grandTotal)} ·{' '}
-                        {translatePaymentMethod(liveBill.paymentMethod, lang)}
-                      </p>
-                      <p className="text-xs text-emerald-700/90 mt-0.5">
-                        {tr(
-                          lang,
-                          'Settled in full · No due remaining',
-                          'పూర్తిగా చెల్లించబడింది · బాకీ లేదు',
-                        )}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-4 rounded-2xl bg-[#FFF8EC] border border-amber-300 space-y-3">
-                    <div className="flex flex-col sm:flex-row items-center gap-4">
-                      {qrDataUrl && (
-                        <img
-                          src={qrDataUrl}
-                          alt="Due UPI QR"
-                          className="w-28 h-28 rounded-xl border border-amber-200 bg-white p-1.5 shrink-0"
-                        />
-                      )}
-                      <div className="min-w-0 text-center sm:text-left space-y-1">
-                        <p className="text-xs font-extrabold uppercase tracking-wider text-amber-800 flex items-center justify-center sm:justify-start gap-1">
-                          <QrCode className="w-3.5 h-3.5" />
-                          {tr(lang, 'Due Balance', 'బాకీ మొత్తం')}
-                        </p>
-                        <p className="text-xl font-extrabold font-mono-num text-[#0A2240]">
-                          {formatCurrency(liveBill.pendingBalance)}
-                        </p>
-                        <p className="text-xs text-amber-900/80 font-medium">
-                          {tr(
-                            lang,
-                            'Scan owner QR or tap PhonePe / UPI below',
-                            'యజమాని QR స్కాన్ చేయండి లేదా క్రింది PhonePe / UPI నొక్కండి',
-                          )}
-                        </p>
-                      </div>
-                    </div>
-                    {cleanUpiId && (
-                      <div className="space-y-1.5 no-print">
-                        <a
-                          href={phonePeUrl}
-                          target="_top"
-                          className="w-full py-2.5 px-3 rounded-xl bg-[#5F259F] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 hover:opacity-95 shadow-xs"
-                        >
-                          <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                          {tr(
-                            lang,
-                            `Pay ${formatCurrency(liveBill.pendingBalance)} with PhonePe`,
-                            `PhonePe ద్వారా ${formatCurrency(liveBill.pendingBalance)} చెల్లించు`,
-                          )}
-                        </a>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <a
-                            href={upiLinks.gpayUrl}
-                            target="_top"
-                            className="py-2 px-2 rounded-xl bg-[#1A73E8] text-white text-xs font-bold flex items-center justify-center gap-1 hover:opacity-95 shadow-xs"
-                          >
-                            <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                            GPay
-                          </a>
-                          <a
-                            href={upiLinks.paytmUrl}
-                            target="_top"
-                            className="py-2 px-2 rounded-xl bg-[#00BAF2] text-slate-950 text-xs font-bold flex items-center justify-center gap-1 hover:opacity-95 shadow-xs"
-                          >
-                            <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                            Paytm
-                          </a>
-                          <a
-                            href={genericUpiUrl}
-                            target="_top"
-                            className="py-2 px-2 rounded-xl bg-[#0A2240] text-white text-xs font-bold flex items-center justify-center gap-1 hover:opacity-95"
-                          >
-                            <QrCode className="w-3.5 h-3.5 shrink-0" />
-                            {tr(lang, 'Any UPI', 'UPI')}
-                          </a>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Totals Breakdown */}
-                <div className="space-y-1.5 text-sm pt-2 border-t border-slate-200">
-                  <div className="flex justify-between text-slate-600">
-                    <span>{tr(lang, 'Subtotal', 'సబ్‌టోటల్')}</span>
-                    <span className="font-mono-num">{formatCurrency(liveBill.subtotal)}</span>
-                  </div>
-                  {liveBill.discountAmount > 0 && (
-                    <div className="flex justify-between text-emerald-600">
-                      <span>{tr(lang, 'Discount', 'డిస్కౌంట్')}</span>
-                      <span className="font-mono-num">-{formatCurrency(liveBill.discountAmount)}</span>
-                    </div>
-                  )}
-                  {(liveBill.labourCharge || 0) > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>{tr(lang, 'Labour Charges', 'లేబర్ ఛార్జీలు')}</span>
-                      <span className="font-mono-num">{formatCurrency(liveBill.labourCharge)}</span>
-                    </div>
-                  )}
-                  {(liveBill.autoCharge || 0) > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>{tr(lang, 'Auto / Transport', 'రవాణా ఛార్జ్')}</span>
-                      <span className="font-mono-num">{formatCurrency(liveBill.autoCharge)}</span>
-                    </div>
-                  )}
-                  <div className="flex justify-between font-extrabold text-base text-[#0A2240] pt-2 border-t border-slate-200">
-                    <span>{tr(lang, 'Grand Total', 'మొత్తం బిల్')}</span>
-                    <span className="font-mono-num">{formatCurrency(liveBill.grandTotal)}</span>
-                  </div>
-                  <div className="flex justify-between text-emerald-700 font-bold">
-                    <span>{tr(lang, 'Amount Paid', 'చెల్లించిన మొత్తం')}</span>
-                    <span className="font-mono-num">{formatCurrency(liveBill.amountPaid)}</span>
-                  </div>
-                  <div
-                    className={`flex justify-between font-bold ${
-                      isDue ? 'text-rose-600' : 'text-slate-600'
-                    }`}
-                  >
-                    <span>{tr(lang, 'Balance Due', 'బాకీ మొత్తం')}</span>
-                    <span className="font-mono-num">
-                      {formatCurrency(isDue ? liveBill.pendingBalance : 0)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Scannable Verification Barcode & Footer */}
-                <div className="pt-3 border-t border-slate-200 text-center space-y-2">
-                  <BarcodeGraphic value={verifyCode} height={44} className="mx-auto" />
-                  <p className="text-xs text-slate-600">
-                    {tr(lang, 'Verify Code:', 'వెరిఫై కోడ్:')}{' '}
-                    <strong className="font-mono text-[#0A2240]">{verifyCode}</strong> ·{' '}
-                    {resolveFooterMessage(businessSettings?.footerMessage, lang)}
-                  </p>
-                </div>
-                </div>
+                    ),
+                    variant: it.variantLabel,
+                    quantity: it.quantity,
+                    rate: it.unitPrice,
+                    discount: it.discount || 0,
+                    total: it.lineTotal,
+                  }))}
+                  subtotal={liveBill.subtotal}
+                  discountAmount={liveBill.discountAmount}
+                  labourCharge={liveBill.labourCharge || 0}
+                  autoCharge={liveBill.autoCharge || 0}
+                  totalTax={liveBill.totalTax || 0}
+                  grandTotal={liveBill.grandTotal}
+                  amountPaid={liveBill.amountPaid}
+                  pendingBalance={liveBill.pendingBalance}
+                  verificationBarcode={verifyCode}
+                  footerMessage={businessSettings?.footerMessage}
+                  upiEnabled={upiEnabled}
+                  dueQrDataUrl={qrDataUrl}
+                  duePayeeName={upiLinks.payeeName}
+                  phonePeUri={activeReceiptPhonePeUri}
+                  genericUpiUri={activeReceiptLaunchUri}
+                  onUpiAnchorClick={handleReceiptUpiAnchorClick}
+                  onFallbackOpenUpiModal={() => setUpiModalOpen(true)}
+                />
               </div>
-            </div>
+            </>
           ) : (
             /* Thermal Paper Preview */
             <div className="bg-slate-100 dark:bg-slate-950 rounded-xl p-4 flex justify-center overflow-x-auto">
@@ -1384,6 +1555,8 @@ export function ThermalReceiptModal({
                   <img
                     src={WATERMARK_EMBLEM_URL}
                     alt=""
+                    loading="lazy"
+                    decoding="async"
                     className="w-[92%] h-auto object-contain mix-blend-multiply opacity-[0.16]"
                   />
                 </div>
@@ -1510,6 +1683,8 @@ export function ThermalReceiptModal({
                       <img
                         src={qrDataUrl}
                         alt={tr(lang, 'UPI Payment QR', 'యూపీఐ చెల్లింపు QR')}
+                        loading="lazy"
+                        decoding="async"
                         className="w-28 h-28 mx-auto"
                       />
                       <p className="text-[10px] font-bold text-black mt-1">
@@ -1560,6 +1735,11 @@ export function ThermalReceiptModal({
           </div>
         </div>
       )}
+      {/* Universal UPI Payment & Verification Modal */}
+      <UpiPaymentModal
+        bill={upiModalOpen ? liveBill : null}
+        onClose={() => setUpiModalOpen(false)}
+      />
     </div>
   );
 }

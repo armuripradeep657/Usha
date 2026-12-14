@@ -374,7 +374,7 @@ export function ProductsView({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {filteredProducts.map((p) => {
+            {filteredProducts.map((p, idx) => {
               const low = p.stock <= (p.lowStockThreshold ?? 10);
               const displayName = resolveProductName(p, products, lang);
               return (
@@ -386,6 +386,7 @@ export function ProductsView({
                     <SafeImage
                       src={p.imageUrl}
                       alt={displayName}
+                      loading={idx < 4 ? 'eager' : 'lazy'}
                       className="w-full h-full object-cover"
                     />
                     <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-mono">

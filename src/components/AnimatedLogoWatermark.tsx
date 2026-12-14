@@ -37,7 +37,7 @@ export function AnimatedLogoWatermark({ src }: { src?: string }) {
             loop
             muted
             playsInline
-            preload="auto"
+            preload="metadata"
             onError={() => setVideoFailed(true)}
             className="w-full h-full object-contain mix-blend-multiply opacity-[0.26] saturate-[1.2] contrast-[1.06] dark:mix-blend-screen dark:invert dark:hue-rotate-180 dark:saturate-[1.85] dark:brightness-[1.12] dark:contrast-[1.1] dark:opacity-[0.42]"
           />
@@ -45,6 +45,8 @@ export function AnimatedLogoWatermark({ src }: { src?: string }) {
           <img
             src={fallbackImg}
             alt=""
+            loading="lazy"
+            decoding="async"
             className="w-full h-full object-contain mix-blend-multiply opacity-[0.24] saturate-[1.2] contrast-[1.06] dark:mix-blend-screen dark:invert dark:hue-rotate-180 dark:saturate-[1.85] dark:brightness-[1.12] dark:contrast-[1.1] dark:opacity-[0.38]"
           />
         )}
